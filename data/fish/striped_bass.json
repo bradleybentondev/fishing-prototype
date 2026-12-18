@@ -1,0 +1,19 @@
+{
+  "formatVersion": 1,
+  "id": "striped_bass",
+  "name": "Striped Bass",
+  "baseWeight": 10,
+  "seasons": ["spring", "autumn"],
+  "timeWindows": [{ "from": 4, "to": 9 }, { "from": 18, "to": 23 }],
+  "waters": ["ocean", "river"],
+  "mainFactors": [
+    { "kind": "tide", "is": "rising", "multiplier": 3.0 },
+    { "kind": "tide", "is": "low", "multiplier": 0.4 },
+    { "kind": "bait", "is": "minnow", "multiplier": 2.0 }
+  ],
+  "minorModifiers": [
+    { "kind": "weather", "is": "fog", "multiplier": 1.1 }
+  ],
+  "sizeCm": { "min": 45, "max": 120 },
+  "sellValue": 30
+}

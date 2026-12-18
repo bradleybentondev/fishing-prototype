@@ -1,0 +1,18 @@
+{
+  "formatVersion": 1,
+  "id": "channel_catfish",
+  "name": "Channel Catfish",
+  "baseWeight": 12,
+  "seasons": ["summer", "autumn"],
+  "timeWindows": [{ "from": 20, "to": 4 }],
+  "waters": ["river", "lake", "pond"],
+  "mainFactors": [
+    { "kind": "bait", "is": "chicken_liver", "multiplier": 4.0 },
+    { "kind": "weather", "is": "storm", "multiplier": 2.0 }
+  ],
+  "minorModifiers": [
+    { "kind": "tide", "is": "high", "multiplier": 1.15 }
+  ],
+  "sizeCm": { "min": 30, "max": 90 },
+  "sellValue": 18
+}
