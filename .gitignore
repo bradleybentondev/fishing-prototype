@@ -1,8 +1,6 @@
 # Godot 4+ specific ignores
 .godot/
-<<<<<<< Updated upstream
 /android/
-=======
 .nomedia
 
 # Godot-specific ignores
@@ -27,4 +25,3 @@ mono_crash.*.json
 
 CLAUDE.md
 AGENTS.md
->>>>>>> Stashed changes
