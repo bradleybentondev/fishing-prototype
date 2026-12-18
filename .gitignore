@@ -27,3 +27,7 @@ mono_crash.*.json
 # Local agent notes
 CLAUDE.md
 AGENTS.md
+
+# Steam native library: download it, don't commit it (see docs/steam-spike.md)
+steam_api64.dll
+libsteam_api.so
