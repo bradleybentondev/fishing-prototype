@@ -10,6 +10,9 @@ public sealed record FishingTuning
     public double MinWaitSeconds { get; init; } = 2.5;
     public double MaxWaitSeconds { get; init; } = 9;
 
+    /// <summary>Bite waits are multiplied by this inside chum.</summary>
+    public double ChumWaitFactor { get; init; } = 0.5;
+
     /// <summary>With nothing able to bite, the line comes back empty after this long.</summary>
     public double NothingBitesSeconds { get; init; } = 12;
 

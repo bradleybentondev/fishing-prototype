@@ -9,6 +9,7 @@ public static class SliceInput
     public const string CamLeft = "cam_left", CamRight = "cam_right";
     public const string Fish = "fish", Cancel = "cancel";
     public const string NextBait = "bait_next", PrevBait = "bait_prev";
+    public const string Interact = "interact", Journal = "journal", ThrowChum = "throw_chum", NextChum = "next_chum";
     public const string DebugWeather = "debug_weather", DebugTime = "debug_time", DebugSeason = "debug_season", DebugTide = "debug_tide";
     public const string DebugMoon = "debug_moon", DebugEvent = "debug_event";
 
@@ -26,6 +27,10 @@ public static class SliceInput
         Mouse(Cancel, MouseButton.Right);
         Keys(NextBait, Key.R);
         Keys(PrevBait, Key.F);
+        Keys(Interact, Key.T);
+        Keys(Journal, Key.J);
+        Keys(ThrowChum, Key.C);
+        Keys(NextChum, Key.X);
         Keys(DebugWeather, Key.F1);
         Keys(DebugTime, Key.F2);
         Keys(DebugSeason, Key.F3);

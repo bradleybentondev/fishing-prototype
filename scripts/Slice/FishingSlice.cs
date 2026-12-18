@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using FishingGame.Core.Fish;
+using FishingGame.Core.Progression;
 using FishingGame.Core.World;
 using FishingGame.Data;
 using Godot;
@@ -53,12 +54,27 @@ public partial class FishingSlice : Node3D
 
     private static readonly Vector3 SpawnPoint = new(12, 0, -4);
 
+    private enum Stall { Market, BaitShop }
+    private static readonly (Stall Kind, string Name, Vector3 Position, Color Roof)[] Stalls =
+    [
+        (Stall.Market, "Fish market", new Vector3(6, 0, 4), new Color(0.2f, 0.45f, 0.75f)),
+        (Stall.BaitShop, "Bait shop", new Vector3(18, 0, 4), new Color(0.75f, 0.35f, 0.2f)),
+    ];
+    private const float StallReach = 3.5f;
+    private static readonly Rarity[] ChumTiers = [Rarity.Common, Rarity.Uncommon, Rarity.Rare];
+
     private const float MoveSpeed = 6f;
     private const float AimTurnSpeed = 1.6f;
     private const double PowerCycleSeconds = 1.2;
 
     private readonly List<FishingEvent> _events = [];
     private readonly Random _rng = new();
+    private IReadOnlyList<FishDefinition> _roster = null!;
+    private PlayerProgress _progress = null!;
+    private LoadResult _loaded = null!;
+    private string _savePath = "";
+    private Rarity _chumTier = Rarity.Common;
+    private Stall? _openStall;
     private FishingSession _session = null!;
     private WorldState _world = null!;
     private SliceHud _hud = null!;
@@ -78,7 +94,6 @@ public partial class FishingSlice : Node3D
     private double _nextEventRollHour = 1;
 
     private int _baitIndex;
-    private int _coins;
     private bool _charging;
     private double _chargeTime;
     private bool _needRelease;
@@ -91,7 +106,9 @@ public partial class FishingSlice : Node3D
     // Autoplay smoke test
     private bool _autoplay;
     private int _autoCatches;
-    private double _autoTimeout = 240;
+    private bool _autoChummed;
+    private int _autoChumCatch = -1;
+    private double _autoTimeout = 300;
 
     public override void _Ready()
     {
@@ -99,17 +116,24 @@ public partial class FishingSlice : Node3D
         _autoplay = OS.GetCmdlineUserArgs().Contains("--autoplay");
 
         var roster = FishDatabase.LoadAll();
+        _roster = roster;
+        LoadProfile();
         _session = new FishingSession(roster, new FishingTuning(), _rng);
         _world = new WorldState(_rng);
         _world.WeatherChanged += w => _hud.Say($"The weather turns {w.ToString().ToLowerInvariant()}.", 2.5);
-        _world.SpotEventStarted += e => _hud.Say(e.Kind == WorldEvent.BirdsDiving
-            ? $"Birds are diving out on the {Label(e.Water)}!" : $"A school is churning the {Label(e.Water)}!", 3);
+        _world.SpotEventStarted += e => _hud.Say(e.Kind switch
+        {
+            WorldEvent.BirdsDiving => $"Birds are diving out on the {Label(e.Water)}!",
+            WorldEvent.School => $"A school is churning the {Label(e.Water)}!",
+            _ => $"You throw {Lower(e.ChumTier)} chum. {Capital(e.ChumTier + 1)} fish gather here for a while.",
+        }, 3);
 
         BuildEnvironment();
         BuildWorld();
         BuildPlayer();
         _hud = new SliceHud();
         AddChild(_hud);
+        _hud.SetCoins(_progress.Profile.Coins);
 
         if (_autoplay)
         {
@@ -118,6 +142,10 @@ public partial class FishingSlice : Node3D
             GD.Print($"AUTOPLAY: {roster.Count} fish loaded");
         }
         _hud.Say(roster.Count > 0 ? "Face the lake and hold Space to cast." : "No fish data loaded: check the Output panel.", 5);
+        if (_loaded.Status == LoadStatus.TooNew)
+            _hud.Say("This save is from a newer version of the game. Progress this session won't be saved.", 8, new Color(1f, 0.4f, 0.35f));
+        else if (_loaded.Status == LoadStatus.RecoveredFromCorrupt)
+            _hud.Say("Your save couldn't be read, so a fresh one was started. The old file was kept as save.json.bak.", 8, new Color(1f, 0.4f, 0.35f));
     }
 
     public override void _Process(double delta)
@@ -137,13 +165,19 @@ public partial class FishingSlice : Node3D
             cancel = Input.IsActionJustPressed(SliceInput.Cancel);
         }
 
+        bool uiOpen = HandleUiKeys(cancel);
+        if (uiOpen)
+        {
+            // Menus and the journal take the input; the line and the fight keep running.
+            fishPressed = fishHeld = fishReleased = cancel = false;
+            _needRelease = true;
+        }
+
         if (!fishHeld) _needRelease = false;
         int baitStep = (Input.IsActionJustPressed(SliceInput.NextBait) ? 1 : 0) - (Input.IsActionJustPressed(SliceInput.PrevBait) ? 1 : 0);
-        if (baitStep != 0 && _session.State == FishingState.Idle)
-        {
-            _baitIndex = (_baitIndex + baitStep + Baits.All.Count) % Baits.All.Count;
-            _hud.Say($"Bait: {BaitName}", 1.5);
-        }
+        if (!uiOpen && baitStep != 0 && _session.State == FishingState.Idle) CycleBait(baitStep);
+        if (!uiOpen && Input.IsActionJustPressed(SliceInput.NextChum)) CycleChum();
+        if (!uiOpen && Input.IsActionJustPressed(SliceInput.ThrowChum)) ThrowChum();
 
         _events.Clear();
         if (cancel) { _charging = false; _session.Cancel(_events); }
@@ -154,8 +188,13 @@ public partial class FishingSlice : Node3D
                 if (_charging) UpdateCharge(delta, fishHeld, fishReleased);
                 else
                 {
-                    MovePlayer(delta);
-                    if (fishPressed && !_needRelease) { _charging = true; _chargeTime = 0; }
+                    if (!uiOpen) MovePlayer(delta);
+                    if (fishPressed && !_needRelease)
+                    {
+                        _charging = true;
+                        _chargeTime = 0;
+                        if (_progress.BucketFull) _hud.Say("Your bucket is full: new catches go back in the water. Sell or grind at the fish market.", 3);
+                    }
                 }
                 break;
             case FishingState.Waiting or FishingState.Biting:
@@ -177,8 +216,7 @@ public partial class FishingSlice : Node3D
         if (_autoplay)
         {
             _autoTimeout -= delta;
-            if (_autoCatches >= 3) { GD.Print("AUTOPLAY: PASS, 3 catches"); GetTree().Quit(0); }
-            else if (_autoTimeout <= 0) { GD.PrintErr($"AUTOPLAY: FAIL, {_autoCatches} catches before timeout"); GetTree().Quit(1); }
+            if (_autoTimeout <= 0) { GD.PrintErr($"AUTOPLAY: FAIL, {_autoCatches} catches before timeout"); GetTree().Quit(1); }
         }
     }
 
@@ -208,7 +246,8 @@ public partial class FishingSlice : Node3D
         _landing = landing;
         _castFrom = RodTip();
         _flight = 0;
-        var conditions = _world.ConditionsAt(DateTime.UtcNow, water.Type, Baits.All[_baitIndex], SpotsAt(landing), landing.X, landing.Z);
+        var conditions = _world.ConditionsAt(DateTime.UtcNow, water.Type, CurrentBait, SpotsAt(landing), landing.X, landing.Z);
+        if (_autoplay && conditions.Chum is { } chum) GD.Print($"AUTOPLAY: casting into {Lower(chum)} chum");
         _session.Cast(Power, conditions, _events);
     }
 
@@ -248,7 +287,7 @@ public partial class FishingSlice : Node3D
     {
         if (_world.TotalHours < _nextEventRollHour) return;
         _nextEventRollHour = _world.TotalHours + 1;
-        if (_world.SpotEvents.Count >= 3 || _rng.NextDouble() > 0.5) return;
+        if (_world.SpotEvents.Count(e => e.Kind != WorldEvent.Chum) >= 3 || _rng.NextDouble() > 0.5) return;
 
         var kind = _rng.Next(2) == 0 ? WorldEvent.BirdsDiving : WorldEvent.School;
         var zone = Waters.First(w => w.Type == (_rng.Next(2) == 0 ? WaterType.Coast : WaterType.Offshore));
@@ -268,6 +307,7 @@ public partial class FishingSlice : Node3D
         foreach (var e in _world.SpotEvents)
         {
             if (!_eventVisuals.TryGetValue(e, out var node)) _eventVisuals[e] = node = BuildEventVisual(e);
+            if (e.Kind == WorldEvent.Chum) node.Scale = Vector3.One * (1 + Mathf.Sin((float)_clock * 2) * 0.04f);
             // Birds circle above; a school's ripple disc pulses.
             float t = (float)_clock;
             for (int i = 0; i < node.GetChildCount(); i++)
@@ -287,8 +327,13 @@ public partial class FishingSlice : Node3D
     {
         var node = new Node3D { Position = new Vector3(e.X, 0, e.Z) };
         bool birds = e.Kind == WorldEvent.BirdsDiving;
-        node.AddChild(Overlay(new CylinderMesh { TopRadius = e.Radius, BottomRadius = e.Radius, Height = 0.02f },
-            birds ? new Color(1, 1, 1, 0.25f) : new Color(0.05f, 0.1f, 0.15f, 0.45f), new Vector3(0, 0.09f, 0)));
+        var tint = e.Kind switch
+        {
+            WorldEvent.BirdsDiving => new Color(1, 1, 1, 0.25f),
+            WorldEvent.Chum => new Color(0.6f, 0.3f, 0.2f, 0.45f),
+            _ => new Color(0.05f, 0.1f, 0.15f, 0.45f),
+        };
+        node.AddChild(Overlay(new CylinderMesh { TopRadius = e.Radius, BottomRadius = e.Radius, Height = 0.02f }, tint, new Vector3(0, 0.09f, 0)));
         if (birds)
             for (int i = 0; i < 5; i++)
             {
@@ -311,17 +356,33 @@ public partial class FishingSlice : Node3D
             case FishingEventKind.Landed: _hud.Say($"Waiting for a bite in the {_castWater!.Name.ToLowerInvariant()}...", 2.5); break;
             case FishingEventKind.Bite: _hud.Say("!", _session.Tuning.BiteWindowSeconds, new Color(1f, 0.85f, 0.2f)); break;
             case FishingEventKind.TooEarly: _hud.Say("Too early. You spooked it.", 2); break;
-            case FishingEventKind.Hooked: _hud.Say("Hooked! Reel while it rests, let go when it tugs.", 2.5); break;
+            case FishingEventKind.Hooked:
+                string bait = CurrentBait;
+                _progress.OnHooked(bait);
+                if (_progress.HasBait(bait)) _hud.Say("Hooked! Reel while it rests, let go when it tugs.", 2.5);
+                else
+                {
+                    _baitIndex = Baits.All.ToList().IndexOf(Shop.FreeBait);
+                    _hud.Say($"Hooked! That was your last {Baits.DisplayName(bait)}: back to worms.", 3);
+                }
+                SaveProfile();
+                break;
             case FishingEventKind.Missed: _hud.Say("It let go. Hook faster next time.", 2.5); break;
             case FishingEventKind.NothingBiting: _hud.Say("Nothing's biting here right now. Try another time, place or bait.", 3.5); break;
             case FishingEventKind.LineSnapped: _hud.Say("Snap! The line broke.", 2.5, new Color(1f, 0.4f, 0.35f)); break;
             case FishingEventKind.GotAway: _hud.Say("It swam off. Keep some tension on it.", 2.5); break;
             case FishingEventKind.Cancelled: _hud.Say("Reeled in.", 1.2); break;
             case FishingEventKind.Caught:
-                _coins += e.Fish!.SellValue;
-                _hud.Say($"Caught a {e.Fish.Name}! {e.SizeCm:0.0} cm", 3.5, new Color(0.5f, 1f, 0.6f));
-                _hud.AddCatch($"{e.Fish.Name}  {e.SizeCm:0.0} cm  +{e.Fish.SellValue}", _coins);
-                if (_autoplay) { _autoCatches++; GD.Print($"AUTOPLAY: caught {e.Fish.Id} {e.SizeCm:0.0} cm in the {_castWater!.Name}"); }
+                var fish = e.Fish!;
+                bool kept = _progress.RecordCatch(fish, e.SizeCm, DateTime.UtcNow);
+                bool firstEver = _progress.Profile.Journal[fish.Id].Count == 1;
+                string news = firstEver ? "   New journal entry!" : "";
+                _hud.Say(kept
+                    ? $"Caught a {fish.Name}! {e.SizeCm:0.0} cm   Bucket {_progress.Profile.Bucket.Count}/{Shop.BucketCapacity}{news}"
+                    : $"Caught a {fish.Name}! {e.SizeCm:0.0} cm. Your bucket is full, so it went back.{news}", 3.5, new Color(0.5f, 1f, 0.6f));
+                _hud.AddCatch($"{fish.Name}  {e.SizeCm:0.0} cm  ({Shop.SalePrice(fish, e.SizeCm)} coins)");
+                SaveProfile();
+                if (_autoplay) AutoAfterCatch(fish, e.SizeCm);
                 break;
         }
         if (_autoplay && e.Kind is not FishingEventKind.Caught) GD.Print($"AUTOPLAY: {e.Kind}");
@@ -432,11 +493,19 @@ public partial class FishingSlice : Node3D
             water = $"{aimWater.Name} ({string.Join(", ", new[] { SpotLabel(c.SpotSet) }.Concat(extras))}), {c.Temperature.ToString().ToLowerInvariant()}";
         }
         string sky = _world.Weather + (_world.AfterRain && _world.Weather is not (Weather.Rain or Weather.Storm) ? ", after rain" : "");
+        var profile = _progress.Profile;
+        string chum = ChumTiers.All(t => profile.ChumCount(t) == 0) ? "none"
+            : string.Join(", ", ChumTiers.Where(t => profile.ChumCount(t) > 0)
+                .Select(t => $"{Lower(t)} x{profile.ChumCount(t)}{(t == _chumTier ? " (C)" : "")}"));
         _hud.SetConditions(
             $"{WorldState.FormatTime(_world.TimeOfDayHours)} ({GameCalendar.PeriodAt(_world.TimeOfDayHours)})   {sky}\n" +
             $"Season: {season}   Tide: {tide}   Moon: {moon}\n" +
-            $"Bait: {BaitName} ({_baitIndex + 1}/{Baits.All.Count})\n" +
-            $"Water: {water}");
+            $"Bait: {BaitName} {BaitStock(CurrentBait)}\n" +
+            $"Water: {water}\n" +
+            $"Bucket: {profile.Bucket.Count}/{Shop.BucketCapacity}   Chum: {chum}");
+        _hud.SetCoins(profile.Coins);
+        var stall = NearbyStall();
+        _hud.SetPrompt(stall is { } st && !_hud.MenuOpen && !_hud.JournalOpen && _session.State == FishingState.Idle ? $"T: {st.Name}" : "");
 
         _hud.ShowPower(_charging, Power);
         string fishState = _session.FishThrashing ? "It's thrashing! Let go!" : _session.FishWindingUp ? "It's tugging..." : "Reel!";
@@ -480,9 +549,255 @@ public partial class FishingSlice : Node3D
         }
     }
 
-    private string BaitName => Baits.DisplayName(Baits.All[_baitIndex]);
+    private string CurrentBait => Baits.All[_baitIndex];
+    private string BaitName => Baits.DisplayName(CurrentBait);
+
+    private string BaitStock(string bait) =>
+        bait == Shop.FreeBait ? "(free)" : Shop.IsLure(bait) ? "(owned)" : $"x{_progress.Profile.BaitCount(bait)}";
+
+    private static string Lower(Rarity? r) => r?.ToString().ToLowerInvariant() ?? "";
+    private static string Capital(Rarity? r) => r?.ToString() ?? "";
+
+    /// <summary>Steps through the baits you have; ones you have none of are skipped.</summary>
+    private void CycleBait(int step)
+    {
+        int n = Baits.All.Count, i = _baitIndex;
+        do i = (i + step + n) % n; while (!_progress.HasBait(Baits.All[i]) && i != _baitIndex);
+        _baitIndex = i;
+        _hud.Say($"Bait: {BaitName} {BaitStock(CurrentBait)}", 1.5);
+    }
+
+    // ---- Progression: save, stalls, chum, journal ----
+
+    private void LoadProfile()
+    {
+        _savePath = ProjectSettings.GlobalizePath(_autoplay ? "user://autoplay_save.json" : "user://save.json");
+        if (_autoplay && System.IO.File.Exists(_savePath)) System.IO.File.Delete(_savePath);
+        _loaded = SaveStore.Load(_savePath, _roster.Select(f => f.Id).ToHashSet());
+        foreach (var w in _loaded.Warnings) GD.PushWarning($"Save: {w}");
+        _progress = new PlayerProgress(_loaded.Profile, _roster);
+        GD.Print($"Save: {_loaded.Status} ({_savePath})");
+    }
+
+    private void SaveProfile()
+    {
+        if (!SaveStore.Save(_savePath, _progress.Profile, _loaded) && _loaded.CanSave)
+            GD.PushError($"Could not write the save to {_savePath}");
+    }
+
+    private (Stall Kind, string Name)? NearbyStall()
+    {
+        foreach (var s in Stalls)
+            if (_player.GlobalPosition.DistanceTo(s.Position) <= StallReach) return (s.Kind, s.Name);
+        return null;
+    }
+
+    /// <summary>Opens and closes menus and the journal. Returns true while one is open.</summary>
+    private bool HandleUiKeys(bool cancel)
+    {
+        bool interact = !_autoplay && Input.IsActionJustPressed(SliceInput.Interact);
+        bool journal = !_autoplay && Input.IsActionJustPressed(SliceInput.Journal);
+        bool idle = _session.State == FishingState.Idle && !_charging;
+
+        if (_hud.MenuOpen)
+        {
+            if (cancel || interact) { _hud.CloseMenu(); _openStall = null; }
+        }
+        else if (_hud.JournalOpen)
+        {
+            if (cancel || journal) _hud.CloseJournal();
+        }
+        else if (interact && idle && NearbyStall() is { } stall)
+        {
+            _openStall = stall.Kind;
+            RefreshStall();
+        }
+        else if (journal && idle) _hud.ShowJournal(JournalText());
+
+        return _hud.MenuOpen || _hud.JournalOpen;
+    }
+
+    private void RefreshStall(int focus = 0)
+    {
+        if (_openStall == Stall.Market) ShowMarket(focus);
+        else if (_openStall == Stall.BaitShop) ShowBaitShop(focus);
+    }
+
+    private void ShowMarket(int focus)
+    {
+        var items = new List<MenuItem>();
+        int button = 0;
+        void Add(string text, bool enabled, Action act)
+        {
+            int index = button++;
+            items.Add(new MenuItem(text, enabled, () => { act(); SaveProfile(); RefreshStall(index); }));
+        }
+
+        var bucket = _progress.Profile.Bucket;
+        items.Add(new MenuItem($"Your bucket ({bucket.Count}/{Shop.BucketCapacity})"));
+        Add($"Sell everything   +{_progress.BucketValue} coins", bucket.Count > 0, () =>
+        {
+            int coins = _progress.SellAll();
+            _hud.Say($"Sold for {coins} coins.", 2);
+        });
+        for (int i = 0; i < bucket.Count; i++)
+        {
+            int at = i;
+            var b = bucket[i];
+            Add($"Sell {_progress.Fish(b.FishId)?.Name ?? b.FishId}, {b.SizeCm:0.0} cm   +{_progress.PriceOf(b)}", true, () => _progress.Sell(at));
+        }
+
+        items.Add(new MenuItem("Grind into chum (cheapest fish first)"));
+        foreach (var tier in ChumTiers)
+        {
+            int need = Shop.ChumRecipe[tier];
+            Add($"{need} {Lower(tier)} fish -> 1 {Lower(tier)} chum   (in bucket: {_progress.InBucket(tier)}, chum: {_progress.Profile.ChumCount(tier)})",
+                _progress.CanGrind(tier), () =>
+                {
+                    _progress.Grind(tier);
+                    _chumTier = tier;
+                    _hud.Say($"Made {Lower(tier)} chum. Throw it with C: {Lower(tier + 1)} fish bite more in it.", 3);
+                });
+        }
+
+        _hud.ShowMenu("Fish market", items, $"Coins: {_progress.Profile.Coins}   Esc or T to close", focus);
+    }
+
+    private void ShowBaitShop(int focus)
+    {
+        var items = new List<MenuItem>();
+        int button = 0;
+        void Add(string text, bool enabled, Action act)
+        {
+            int index = button++;
+            items.Add(new MenuItem(text, enabled, () => { act(); SaveProfile(); RefreshStall(index); }));
+        }
+
+        void Buy(string id)
+        {
+            var result = _progress.Buy(id);
+            _hud.Say(result switch
+            {
+                BuyResult.Bought => $"Bought {Baits.DisplayName(id)}.",
+                BuyResult.NotEnoughCoins => "Not enough coins.",
+                BuyResult.AlreadyOwned => "You already have that lure.",
+                _ => "That isn't for sale.",
+            }, 2);
+        }
+
+        int coins = _progress.Profile.Coins;
+        items.Add(new MenuItem($"Bait, packs of {Shop.BaitPackSize} (one is used each time a fish takes it)"));
+        foreach (var (id, price) in Shop.Prices.Where(p => !Shop.IsLure(p.Key)).OrderBy(p => p.Value))
+            Add($"{Baits.DisplayName(id)} x{Shop.BaitPackSize}   {price} coins   (have {_progress.Profile.BaitCount(id)})", coins >= price, () => Buy(id));
+
+        items.Add(new MenuItem("Lures (bought once, kept forever)"));
+        foreach (var (id, price) in Shop.Prices.Where(p => Shop.IsLure(p.Key)).OrderBy(p => p.Value))
+        {
+            bool owned = _progress.Profile.Lures.Contains(id);
+            Add(owned ? $"{Baits.DisplayName(id)}   owned" : $"{Baits.DisplayName(id)}   {price} coins", !owned && coins >= price, () => Buy(id));
+        }
+
+        _hud.ShowMenu("Bait shop", items, $"Coins: {coins}   Worms are free   Esc or T to close", focus);
+    }
+
+    private string JournalText()
+    {
+        var profile = _progress.Profile;
+        int caught = _roster.Count(f => profile.Journal.ContainsKey(f.Id));
+        var text = new System.Text.StringBuilder($"Journal: {caught}/{_roster.Count} species   (J or Esc to close)\n");
+        foreach (var water in Enum.GetValues<WaterType>())
+        {
+            var (c, t) = Journal.Completion(_roster, profile, water);
+            if (t == 0) continue;
+            text.Append($"\n{water}: {c}/{t}\n");
+            foreach (var f in _roster.Where(f => f.Waters.Contains(water)).OrderBy(f => f.Rarity).ThenBy(f => f.Name))
+            {
+                if (profile.Journal.TryGetValue(f.Id, out var entry))
+                    text.Append($"  {f.Name} ({Lower(f.Rarity)}): caught {entry.Count}, biggest {entry.BiggestCm:0.0} cm\n      {Journal.Hint(f)}\n");
+                else
+                    text.Append($"  ??? ({Lower(f.Rarity)}): bites in {Journal.When(f)}\n");
+            }
+        }
+        return text.ToString();
+    }
+
+    private void CycleChum()
+    {
+        var owned = ChumTiers.Where(t => _progress.Profile.ChumCount(t) > 0).ToList();
+        if (owned.Count == 0) { _hud.Say("No chum. Grind fish into chum at the fish market.", 2.5); return; }
+        _chumTier = owned[(owned.IndexOf(_chumTier) + 1) % owned.Count];
+        _hud.Say($"Chum: {Lower(_chumTier)} x{_progress.Profile.ChumCount(_chumTier)}", 1.5);
+    }
+
+    /// <summary>Throws chum where a half-power cast would land (the HUD's Water line shows that spot).</summary>
+    private void ThrowChum()
+    {
+        if (_session.State != FishingState.Idle || _charging) { _hud.Say("Throw chum before you cast.", 2); return; }
+        if (_progress.Profile.ChumCount(_chumTier) == 0)
+        {
+            var owned = ChumTiers.Where(t => _progress.Profile.ChumCount(t) > 0).ToList();
+            if (owned.Count == 0) { _hud.Say("No chum. Grind fish into chum at the fish market.", 2.5); return; }
+            _chumTier = owned[0];
+        }
+        var p = LandingPoint(0.5);
+        var water = WaterAt(p);
+        if (water is null) { _hud.Say("Face the water to throw chum.", 2); return; }
+        _progress.UseChum(_chumTier);
+        _world.ThrowChum(_chumTier, water.Type, p.X, p.Z);
+        SaveProfile();
+    }
 
     // ---- Autoplay: casts at half power into the lake, hooks on the bite, reels while the fish rests ----
+    // Then exercises progression: grind three commons into chum, throw it, catch in it, sell, buy, save and reload.
+
+    private void AutoAfterCatch(FishDefinition fish, double sizeCm)
+    {
+        _autoCatches++;
+        GD.Print($"AUTOPLAY: caught {fish.Id} {sizeCm:0.0} cm in the {_castWater!.Name}, bucket {_progress.Profile.Bucket.Count}");
+
+        if (!_autoChummed && _progress.CanGrind(Rarity.Common))
+        {
+            _progress.Grind(Rarity.Common);
+            _chumTier = Rarity.Common;
+            ThrowChum();
+            _autoChummed = _world.SpotEvents.Any(e => e.Kind == WorldEvent.Chum);
+            _autoChumCatch = _autoCatches;
+            GD.Print($"AUTOPLAY: ground 3 commons, chum thrown: {_autoChummed}");
+            if (!_autoChummed) AutoFail("chum was not thrown");
+            return;
+        }
+        if (!_autoChummed)
+        {
+            if (_autoCatches >= 10) AutoFail("never had three commons to grind");
+            return;
+        }
+        if (_autoCatches <= _autoChumCatch) return;
+        // Keep fishing until the bucket pays for a pack of bread.
+        if (_progress.BucketValue < Shop.Prices["bread"])
+        {
+            if (_autoCatches >= 12) AutoFail("bucket never worth a bread pack");
+            return;
+        }
+
+        // At least one catch after the chum: finish up.
+        int sold = _progress.SellAll();
+        var bought = _progress.Buy("bread");
+        SaveProfile();
+        var reloaded = SaveStore.Load(_savePath, _roster.Select(f => f.Id).ToHashSet());
+        var a = _progress.Profile;
+        var b = reloaded.Profile;
+        bool same = reloaded.Status == LoadStatus.Loaded && a.Coins == b.Coins && a.BaitCount("bread") == b.BaitCount("bread")
+            && a.Journal.Count == b.Journal.Count && b.Bucket.Count == 0;
+        GD.Print($"AUTOPLAY: sold for {sold}, bread {bought}, coins {a.Coins}, journal {a.Journal.Count} species, reload {reloaded.Status}");
+        if (sold <= 0 || bought != BuyResult.Bought || !same) AutoFail("progression check failed");
+        else { GD.Print($"AUTOPLAY: PASS, {_autoCatches} catches, chum, sell, buy and save checked"); GetTree().Quit(0); }
+    }
+
+    private void AutoFail(string why)
+    {
+        GD.PrintErr($"AUTOPLAY: FAIL, {why}");
+        GetTree().Quit(1);
+    }
 
     private double _autoChargeTarget = -1;
 
@@ -554,6 +869,15 @@ public partial class FishingSlice : Node3D
 
         var pierCenter = Pier.GetCenter();
         AddChild(Mesh(new BoxMesh { Size = new Vector3(Pier.Size.X, 0.12f, Pier.Size.Y) }, new Color(0.5f, 0.36f, 0.22f), new Vector3(pierCenter.X, 0.06f, pierCenter.Y)));
+
+        foreach (var (_, name, pos, roof) in Stalls)
+        {
+            AddChild(Mesh(new BoxMesh { Size = new Vector3(2.4f, 1.1f, 1.4f) }, new Color(0.55f, 0.4f, 0.25f), pos + Vector3.Up * 0.55f));
+            AddChild(Mesh(new BoxMesh { Size = new Vector3(2.8f, 0.15f, 1.8f) }, roof, pos + Vector3.Up * 2.4f));
+            AddChild(Mesh(new CylinderMesh { TopRadius = 0.06f, BottomRadius = 0.06f, Height = 2.4f }, new Color(0.4f, 0.3f, 0.2f), pos + new Vector3(-1.2f, 1.2f, 0)));
+            AddChild(Mesh(new CylinderMesh { TopRadius = 0.06f, BottomRadius = 0.06f, Height = 2.4f }, new Color(0.4f, 0.3f, 0.2f), pos + new Vector3(1.2f, 1.2f, 0)));
+            AddChild(new Label3D { Text = name, FontSize = 48, PixelSize = 0.02f, OutlineSize = 10, Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, Position = pos + Vector3.Up * 3.1f });
+        }
 
         // A few rocks and stumps for scale and landmarks.
         var props = new (Vector3 Pos, float Size)[] { (new(-4, 0, -9), 1.2f), (new(2, 0, 8), 0.8f), (new(-12, 0, 4), 1.6f), (new(26, 0, -6), 1f), (new(-30, 0, -4), 2f) };

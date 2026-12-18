@@ -22,7 +22,7 @@ public enum WaterTemp { Cold, Cool, Warm }
 public enum SpotFeature { Shallow, Deep, Weeds, Rocks, Mud, Sand, Cover, FastWater, RiverMouth, Surface }
 
 /// <summary>Things happening in the world: rain that just passed, or a moving event at a place.</summary>
-public enum WorldEvent { AfterRain, BirdsDiving, School }
+public enum WorldEvent { AfterRain, BirdsDiving, School, Chum }
 
 public enum Rarity { Common, Uncommon, Rare, Legendary }
 
@@ -43,7 +43,8 @@ public sealed record CastConditions(
     string BaitId,
     IReadOnlySet<SpotFeature>? Spots = null,
     IReadOnlySet<WorldEvent>? Events = null,
-    MoonPhase Moon = MoonPhase.Waxing)
+    MoonPhase Moon = MoonPhase.Waxing,
+    Rarity? Chum = null)
 {
     public IReadOnlySet<SpotFeature> SpotSet => Spots ?? EmptySpots;
     public IReadOnlySet<WorldEvent> EventSet => Events ?? EmptyEvents;

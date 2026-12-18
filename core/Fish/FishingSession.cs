@@ -193,7 +193,7 @@ public sealed class FishingSession(IReadOnlyList<FishDefinition> roster, Fishing
         _pendingFish = FishOdds.Roll(roster, _conditions!, rng);
         _timer = _pendingFish is null
             ? tuning.NothingBitesSeconds
-            : Range(tuning.MinWaitSeconds, tuning.MaxWaitSeconds) + extra;
+            : Range(tuning.MinWaitSeconds, tuning.MaxWaitSeconds) * (_conditions!.Chum is null ? 1 : tuning.ChumWaitFactor) + extra;
     }
 
     private void Clear()

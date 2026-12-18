@@ -28,6 +28,7 @@ Clients send **intents**, never results: no message sets another player's state,
 | `HookSet` | none | 4/s | A bite is active for this player; arrival time inside the bite window plus latency slack (host clock) |
 | `ReelInput` | reel strength 0–1 | 20/s | A catch minigame is active for this player; value clamped. The host decides success |
 | `CancelCast` | none | 2/s | Player is casting; otherwise ignore |
+| `ChumThrow` | chum tier | 1 per 30 s | Player is idle; the point a half-power cast would land is water within max range of the host's copy of the player position; tier is common, uncommon or rare. Ownership can't be verified (saves are local), which is accepted: chum only raises odds, for everyone fishing the slick. The host creates the slick and sends it to all players |
 | `ScoutRequest` | spot id | 1 per 5 s | Spot exists and is within reach of the player. Reply lists which factors are active there now |
 | `JournalShareOffer` | target Steam ID | 1 per 10 s | Target is in the lobby. Host relays the offer only |
 | `JournalShareChunk` | share id, chunk index, bytes | 20/s | Belongs to an accepted offer; total ≤ 64 KB; relayed only to that target. Receiver renders view-only and never merges it |

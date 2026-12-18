@@ -5,6 +5,12 @@ namespace FishingGame.Core.Fish;
 /// </summary>
 public static class FishOdds
 {
+    /// <summary>Chum of one rarity multiplies the weight of fish one rarity above it by this.</summary>
+    public const double ChumBoost = 3;
+
+    /// <summary>True when chum of this tier boosts this fish: only the next rarity up.</summary>
+    public static bool ChumBoosts(Rarity? chum, FishDefinition f) => chum is { } tier && f.Rarity == tier + 1;
+
     public static bool CanBite(FishDefinition f, CastConditions c) =>
         f.Seasons.Contains(c.Season)
         && f.Waters.Contains(c.Water)
@@ -17,6 +23,7 @@ public static class FishOdds
         double weight = f.BaseWeight;
         foreach (var factor in f.MainFactors) if (factor.Matches(c)) weight *= factor.Multiplier;
         foreach (var factor in f.MinorModifiers) if (factor.Matches(c)) weight *= factor.Multiplier;
+        if (ChumBoosts(c.Chum, f)) weight *= ChumBoost;
         return weight;
     }
 

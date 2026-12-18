@@ -3,7 +3,7 @@ using FishingGame.Core.Fish;
 namespace FishingGame.Core.World;
 
 /// <summary>A live event at a place, such as birds diving on bait fish. Ends at an in-game hour count.</summary>
-public sealed record SpotEvent(WorldEvent Kind, WaterType Water, float X, float Z, float Radius, double EndsAtHour)
+public sealed record SpotEvent(WorldEvent Kind, WaterType Water, float X, float Z, float Radius, double EndsAtHour, Rarity? ChumTier = null)
 {
     public bool Covers(float x, float z) => (x - X) * (x - X) + (z - Z) * (z - Z) <= Radius * Radius;
 }
@@ -70,13 +70,23 @@ public sealed class WorldState(Random rng, double startHour = 8)
         WeatherChanged?.Invoke(weather);
     }
 
-    public SpotEvent StartSpotEvent(WorldEvent kind, WaterType water, float x, float z, float radius, double durationHours)
+    public SpotEvent StartSpotEvent(WorldEvent kind, WaterType water, float x, float z, float radius, double durationHours) =>
+        AddSpotEvent(new SpotEvent(kind, water, x, z, radius, TotalHours + durationHours));
+
+    private SpotEvent AddSpotEvent(SpotEvent e)
     {
-        var e = new SpotEvent(kind, water, x, z, radius, TotalHours + durationHours);
         _spotEvents.Add(e);
         SpotEventStarted?.Invoke(e);
         return e;
     }
+
+    /// <summary>Chum thrown by a player: a slick of this tier at a point. Shared by everyone fishing there.</summary>
+    public SpotEvent ThrowChum(Rarity tier, WaterType water, float x, float z) =>
+        AddSpotEvent(new SpotEvent(WorldEvent.Chum, water, x, z, ChumRadius, TotalHours + ChumHours, tier));
+
+    /// <summary>Chum slick radius in meters and how long it lasts in in-game hours.</summary>
+    public const float ChumRadius = 6;
+    public const double ChumHours = 3;
 
     public void AdvanceHours(double hours) => TimeOfDayHours = ((TimeOfDayHours + hours) % 24 + 24) % 24;
 
@@ -90,8 +100,14 @@ public sealed class WorldState(Random rng, double startHour = 8)
     {
         var events = new HashSet<WorldEvent>();
         if (AfterRain) events.Add(WorldEvent.AfterRain);
-        foreach (var e in _spotEvents) if (e.Water == water && e.Covers(x, z)) events.Add(e.Kind);
-        return new(SeasonAt(utc), TideAt(utc), TimeOfDayHours, Weather, water, baitId, spots, events, MoonAt(utc));
+        Rarity? chum = null;
+        foreach (var e in _spotEvents)
+        {
+            if (e.Water != water || !e.Covers(x, z)) continue;
+            events.Add(e.Kind);
+            if (e.ChumTier is { } tier && (chum is null || tier > chum)) chum = tier;
+        }
+        return new(SeasonAt(utc), TideAt(utc), TimeOfDayHours, Weather, water, baitId, spots, events, MoonAt(utc), chum);
     }
 
     private static bool IsRainy(Weather w) => w is Weather.Rain or Weather.Storm;
