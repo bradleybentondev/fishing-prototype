@@ -57,7 +57,7 @@ public partial class SliceHud : CanvasLayer
         _help.Text = "WASD move   Q/E camera   Hold Space or left mouse to cast, release to throw\n"
                    + "Press when you see ! to hook   Hold to reel, let go when it tugs   Esc or right mouse: reel in\n"
                    + "R/F bait   C throw chum  X chum type   T use stall   J journal\n"
-                   + "Debug: F1 weather  F2 +1 hour  F3 season  F4 tide  F5 moon  F6 spot event ahead";
+                   + "Debug: F1 weather  F2 +1 hour  F3 season  F4 tide  F5 moon  F6 spot event ahead  F7 bot";
 
         var bottom = new VBoxContainer();
         AddChild(bottom);

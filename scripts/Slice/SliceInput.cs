@@ -11,7 +11,7 @@ public static class SliceInput
     public const string NextBait = "bait_next", PrevBait = "bait_prev";
     public const string Interact = "interact", Journal = "journal", ThrowChum = "throw_chum", NextChum = "next_chum";
     public const string DebugWeather = "debug_weather", DebugTime = "debug_time", DebugSeason = "debug_season", DebugTide = "debug_tide";
-    public const string DebugMoon = "debug_moon", DebugEvent = "debug_event";
+    public const string DebugMoon = "debug_moon", DebugEvent = "debug_event", DebugBot = "debug_bot";
 
     public static void Register()
     {
@@ -37,6 +37,7 @@ public static class SliceInput
         Keys(DebugTide, Key.F4);
         Keys(DebugMoon, Key.F5);
         Keys(DebugEvent, Key.F6);
+        Keys(DebugBot, Key.F7);
     }
 
     private static void Ensure(string action)

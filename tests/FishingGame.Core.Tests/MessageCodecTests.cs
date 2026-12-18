@@ -21,6 +21,7 @@ public class MessageCodecTests
         new JournalShareChunk(42, 0, 3, [1, 2, 3, 4]),
         new NotePlay(0, 64, 100),
         new PropInteract(2, 1f, 2f, 3f),
+        new ChumThrow(0.5f, FishingGame.Core.Fish.Rarity.Uncommon),
     ];
 
     [Theory]
@@ -172,5 +173,14 @@ public class MessageCodecTests
         // Changing this breaks old clients: bump ProtocolVersion if it has to change.
         Assert.Equal(new byte[] { 3, 5, 0 }, MessageCodec.Encode(new Emote(5)));
         Assert.Equal(new byte[] { 4, 2, 0 }.Concat(Encoding.UTF8.GetBytes("hi")), MessageCodec.Encode(new ChatMessage("hi")));
+    }
+
+    [Fact]
+    public void Chum_tier_must_be_common_uncommon_or_rare()
+    {
+        var bytes = MessageCodec.Encode(new ChumThrow(0, FishingGame.Core.Fish.Rarity.Rare));
+        bytes[^1] = (byte)FishingGame.Core.Fish.Rarity.Legendary;
+        Assert.False(MessageCodec.TryDecode(bytes, out _, out var error));
+        Assert.Equal("bad chum tier", error);
     }
 }

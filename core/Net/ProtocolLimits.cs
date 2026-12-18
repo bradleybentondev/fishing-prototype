@@ -41,6 +41,7 @@ public static class ProtocolLimits
         MessageType.JournalShareChunk => (20, 20),
         MessageType.NotePlay => (20, 20),
         MessageType.PropInteract => (5, 5),
+        MessageType.ChumThrow => (1.0 / 30, 1),
         _ => (0, 0),
     };
 }

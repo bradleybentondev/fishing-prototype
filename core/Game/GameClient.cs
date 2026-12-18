@@ -1,0 +1,183 @@
+using FishingGame.Core.Fish;
+using FishingGame.Core.Net;
+using FishingGame.Core.World;
+
+namespace FishingGame.Core.Game;
+
+/// <summary>What a client knows about one line, from the host's LineUpdates.</summary>
+public sealed record LineView(FishingState State, float LandX, float LandZ, float Tension, float Progress, bool Thrashing, bool WindingUp)
+{
+    public static readonly LineView Idle = new(FishingState.Idle, 0, 0, 0, 0, false, false);
+}
+
+public sealed class RemotePlayer(ulong id)
+{
+    public ulong Id { get; } = id;
+    public float X, Y, Z, Yaw;
+    public LineView Line = LineView.Idle;
+}
+
+/// <summary>
+/// One player's side of the lobby. It sends intents and mirrors what the host decides; it never decides
+/// a catch itself. Packets from anyone but the host are ignored.
+/// </summary>
+public sealed class GameClient
+{
+    /// <summary>How often a held or released reel is re-sent while fighting a fish.</summary>
+    public const double ReelSendHz = 12;
+    public const double MoveSendHz = 15;
+
+    private readonly ITransport _net;
+    private readonly Dictionary<string, FishDefinition> _fish;
+    private readonly List<ReceivedPacket> _inbox = [];
+    private readonly Dictionary<ulong, RemotePlayer> _others = [];
+    private double _now;
+    private bool _reeling;
+    private double _nextReelSend;
+    private double _lastMoveSend = double.NegativeInfinity;
+    private (float X, float Y, float Z, float Yaw)? _pendingMove;
+
+    public GameClient(ITransport net, ulong hostId, IReadOnlyList<FishDefinition> roster, string buildId = "dev")
+    {
+        _net = net;
+        HostId = hostId;
+        _fish = roster.ToDictionary(f => f.Id);
+        BuildId = buildId;
+        Hash = ContentHash.Of(roster);
+    }
+
+    public ulong Id => _net.LocalId;
+    public ulong HostId { get; private set; }
+    public string BuildId { get; }
+    public ulong Hash { get; }
+
+    public WorldState World { get; } = new(new Random(0)) { IsMirror = true };
+    public bool Welcomed { get; private set; }
+    public string? RejectedReason { get; private set; }
+    public LineView Line { get; private set; } = LineView.Idle;
+    public IReadOnlyDictionary<ulong, RemotePlayer> Others => _others;
+
+    /// <summary>Something happened on this player's own line.</summary>
+    public event Action<FishingEvent>? OwnNews;
+    /// <summary>Something happened on another player's line.</summary>
+    public event Action<ulong, FishingEvent>? OtherNews;
+    public event Action<ActionRejected>? Refused;
+    /// <summary>The host put this player back after an illegal move.</summary>
+    public event Action<float, float, float>? Corrected;
+    /// <summary>The host accepted this player's chum: take it out of the bucket now.</summary>
+    public event Action<Rarity>? OwnChumThrown;
+    public event Action<ulong>? PlayerLeft;
+
+    /// <summary>After a host handoff, the new host's id.</summary>
+    public void SetHost(ulong hostId) => HostId = hostId;
+
+    public void Connect() => Send(new Hello(ProtocolLimits.ProtocolVersion, BuildId, Hash), Delivery.Reliable);
+
+    /// <summary>Queues a position; it goes out at most MoveSendHz times a second, always the latest.</summary>
+    public void Move(float x, float y, float z, float yaw) => _pendingMove = (x, y, z, yaw);
+
+    public void Cast(float yaw, double power, string baitId)
+    {
+        FlushMove();
+        Send(new CastRequest(yaw, (float)Math.Clamp(power, 0, 1), baitId), Delivery.Reliable);
+    }
+
+    public void Hook() => Send(new HookSet(), Delivery.Reliable);
+    public void Cancel() => Send(new CancelCast(), Delivery.Reliable);
+    public void ThrowChum(float yaw, Rarity tier)
+    {
+        FlushMove();
+        Send(new ChumThrow(yaw, tier), Delivery.Reliable);
+    }
+
+    /// <summary>
+    /// The host measures a cast from where it last saw the player, so a queued position goes out first, reliably,
+    /// in the same order as the cast.
+    /// </summary>
+    private void FlushMove()
+    {
+        if (_pendingMove is not { } m) return;
+        Send(new MoveState(m.X, m.Y, m.Z, m.Yaw, 0), Delivery.Reliable);
+        _pendingMove = null;
+        _lastMoveSend = _now;
+    }
+
+    /// <summary>Whether the reel button is held. Changes go out at once; the state is repeated while fighting.</summary>
+    public void SetReeling(bool reeling)
+    {
+        if (reeling == _reeling) return;
+        _reeling = reeling;
+        if (Line.State == FishingState.Reeling) SendReel();
+    }
+
+    public void Tick(double dt)
+    {
+        _now += Math.Max(0, dt);
+        _inbox.Clear();
+        while (_net.Receive(_inbox, 256) > 0)
+        {
+            foreach (var p in _inbox) if (p.From == HostId) Handle(p.Data);
+            _inbox.Clear();
+        }
+        World.Tick(dt);
+
+        if (Line.State == FishingState.Reeling && _now >= _nextReelSend) SendReel();
+        if (_pendingMove is { } m && _now - _lastMoveSend >= 1 / MoveSendHz)
+        {
+            Send(new MoveState(m.X, m.Y, m.Z, m.Yaw, 0), Delivery.Unreliable);
+            _pendingMove = null;
+            _lastMoveSend = _now;
+        }
+    }
+
+    private void SendReel()
+    {
+        Send(new ReelInput(_reeling ? 1 : 0), Delivery.Unreliable);
+        _nextReelSend = _now + 1 / ReelSendHz;
+    }
+
+    private void Handle(byte[] data)
+    {
+        if (!ServerCodec.TryDecode(data, out var message, out _)) return;
+        switch (message)
+        {
+            case Welcome: Welcomed = true; break;
+            case Rejected m: RejectedReason = m.Reason; break;
+            case WorldSync m:
+                World.ApplySync(m.TotalHours, m.TimeOfDay, m.Weather, m.AfterRain, m.SeasonOverride, m.TideOverride, m.MoonOverride);
+                break;
+            case SpotEventStarted m:
+                World.ApplySpotEvent(new SpotEvent(m.Kind, m.Water, m.X, m.Z, m.Radius, m.EndsAtHour, m.ChumTier, m.ByPlayer));
+                if (m.Kind == WorldEvent.Chum && m.ByPlayer == Id && m.ChumTier is { } tier) OwnChumThrown?.Invoke(tier);
+                break;
+            case PlayerMoved m:
+                if (m.PlayerId == Id) break;
+                var other = Other(m.PlayerId);
+                other.X = m.X; other.Y = m.Y; other.Z = m.Z; other.Yaw = m.Yaw;
+                break;
+            case Net.PlayerLeft m:
+                if (_others.Remove(m.PlayerId)) PlayerLeft?.Invoke(m.PlayerId);
+                break;
+            case LineUpdate m:
+                var view = new LineView(m.State, m.LandX, m.LandZ, m.Tension, m.Progress, m.Thrashing, m.WindingUp);
+                if (m.PlayerId == Id) Line = view;
+                else Other(m.PlayerId).Line = view;
+                break;
+            case FishingNews m:
+                var e = new FishingEvent(m.Kind, m.FishId.Length > 0 ? _fish.GetValueOrDefault(m.FishId) : null, m.SizeCm);
+                if (m.PlayerId == Id) OwnNews?.Invoke(e);
+                else OtherNews?.Invoke(m.PlayerId, e);
+                break;
+            case ActionRejected m: Refused?.Invoke(m); break;
+            case PlayerCorrection m: Corrected?.Invoke(m.X, m.Y, m.Z); break;
+        }
+    }
+
+    private RemotePlayer Other(ulong id)
+    {
+        if (!_others.TryGetValue(id, out var p)) _others[id] = p = new RemotePlayer(id);
+        return p;
+    }
+
+    private void Send(IClientMessage m, Delivery d) => _net.Send(HostId, MessageCodec.Encode(m), d);
+}

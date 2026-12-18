@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using FishingGame.Core.Fish;
+using FishingGame.Core.Game;
+using FishingGame.Core.Net;
 using FishingGame.Core.Progression;
 using FishingGame.Core.World;
 using FishingGame.Data;
@@ -11,48 +13,42 @@ using GodotEnvironment = Godot.Environment;
 namespace FishingGame.Slice;
 
 /// <summary>
-/// Single-player fishing slice: walk, aim, cast, wait, hook and fight, using the same core rules the host will run.
+/// The fishing slice: walk, aim, cast, wait, hook and fight. Even alone, the game runs as a lobby: a GameHost
+/// decides everything and this player is a GameClient talking to it over a loopback hub, the same messages a
+/// Steam lobby will carry. Progression (coins, bait, bucket, journal) stays on this side, because saves are local.
 /// Built in code so the scene file stays trivial while the design moves.
-/// Run with "-- --autoplay" to play itself headless and exit 0 after three catches (used as a smoke test).
+/// Flags after "--": --autoplay plays itself headless and exits 0 when the checks pass (the CI smoke test);
+/// --bot adds a bot player (F7 toggles it too); --latency[=ms] simulates that round trip (150 ms if no number).
 /// </summary>
 public partial class FishingSlice : Node3D
 {
-    private sealed record WaterZone(string Name, WaterType Type, Rect2 Area, Color Color);
-    private sealed record SpotArea(WaterType Water, SpotFeature Feature, Rect2 Area, Color Tint);
+    private const ulong HostId = 1, LocalId = 2, BotId = 3;
 
-    // Areas are Rect2(x, z, width, depth) on the ground plane. Every spot sits within cast range (18 m) of a walkable edge.
-    private static readonly WaterZone[] Waters =
-    [
-        new("Pond", WaterType.Pond, new Rect2(-22, -20, 14, 12), new Color(0.25f, 0.5f, 0.45f)),
-        new("Lake", WaterType.Lake, new Rect2(4, -32, 28, 22), new Color(0.15f, 0.4f, 0.65f)),
-        new("River", WaterType.River, new Rect2(-50, 16, 90, 6), new Color(0.2f, 0.5f, 0.7f)),
-        new("Coast", WaterType.Coast, new Rect2(40, -50, 12, 100), new Color(0.12f, 0.36f, 0.58f)),
-        new("Offshore", WaterType.Offshore, new Rect2(52, -50, 40, 100), new Color(0.06f, 0.2f, 0.42f)),
-    ];
+    private static readonly Dictionary<WaterType, Color> WaterColors = new()
+    {
+        [WaterType.Pond] = new Color(0.25f, 0.5f, 0.45f),
+        [WaterType.Lake] = new Color(0.15f, 0.4f, 0.65f),
+        [WaterType.River] = new Color(0.2f, 0.5f, 0.7f),
+        [WaterType.Coast] = new Color(0.12f, 0.36f, 0.58f),
+        [WaterType.Offshore] = new Color(0.06f, 0.2f, 0.42f),
+    };
 
-    private static readonly SpotArea[] Spots =
-    [
-        new(WaterType.Pond, SpotFeature.Weeds, new Rect2(-22, -20, 4, 6), new Color(0.3f, 0.6f, 0.2f)),
-        new(WaterType.Pond, SpotFeature.Mud, new Rect2(-15, -20, 7, 5), new Color(0.45f, 0.33f, 0.2f)),
-        new(WaterType.Pond, SpotFeature.Cover, new Rect2(-22, -12, 5, 4), new Color(0.35f, 0.25f, 0.15f)),
-        new(WaterType.Pond, SpotFeature.Shallow, new Rect2(-11, -12, 3, 4), new Color(0.6f, 0.75f, 0.6f)),
-        new(WaterType.Lake, SpotFeature.Weeds, new Rect2(4, -16, 8, 6), new Color(0.3f, 0.6f, 0.2f)),
-        new(WaterType.Lake, SpotFeature.Rocks, new Rect2(24, -16, 8, 6), new Color(0.55f, 0.55f, 0.55f)),
-        new(WaterType.Lake, SpotFeature.Deep, new Rect2(12, -30, 12, 10), new Color(0.02f, 0.08f, 0.25f)),
-        new(WaterType.River, SpotFeature.FastWater, new Rect2(-50, 16, 20, 6), new Color(0.75f, 0.85f, 0.95f)),
-        new(WaterType.River, SpotFeature.Deep, new Rect2(-10, 16, 12, 6), new Color(0.02f, 0.08f, 0.25f)),
-        new(WaterType.River, SpotFeature.RiverMouth, new Rect2(30, 16, 10, 6), new Color(0.45f, 0.55f, 0.45f)),
-        new(WaterType.Coast, SpotFeature.Sand, new Rect2(40, -12, 6, 10), new Color(0.85f, 0.78f, 0.55f)),
-        new(WaterType.Coast, SpotFeature.Rocks, new Rect2(40, -40, 12, 10), new Color(0.55f, 0.55f, 0.55f)),
-        new(WaterType.Coast, SpotFeature.Deep, new Rect2(47, 4, 5, 30), new Color(0.02f, 0.08f, 0.25f)),
-        new(WaterType.Offshore, SpotFeature.Surface, new Rect2(56, -16, 10, 10), new Color(0.7f, 0.8f, 0.9f)),
-        new(WaterType.Offshore, SpotFeature.Deep, new Rect2(70, -50, 22, 100), new Color(0.01f, 0.04f, 0.15f)),
-    ];
+    private static readonly Dictionary<SpotFeature, Color> SpotTints = new()
+    {
+        [SpotFeature.Weeds] = new Color(0.3f, 0.6f, 0.2f),
+        [SpotFeature.Mud] = new Color(0.45f, 0.33f, 0.2f),
+        [SpotFeature.Cover] = new Color(0.35f, 0.25f, 0.15f),
+        [SpotFeature.Shallow] = new Color(0.6f, 0.75f, 0.6f),
+        [SpotFeature.Rocks] = new Color(0.55f, 0.55f, 0.55f),
+        [SpotFeature.Deep] = new Color(0.02f, 0.08f, 0.25f),
+        [SpotFeature.FastWater] = new Color(0.75f, 0.85f, 0.95f),
+        [SpotFeature.RiverMouth] = new Color(0.45f, 0.55f, 0.45f),
+        [SpotFeature.Sand] = new Color(0.85f, 0.78f, 0.55f),
+        [SpotFeature.Surface] = new Color(0.7f, 0.8f, 0.9f),
+    };
 
-    /// <summary>A walkable pier from the beach across the coast into offshore water.</summary>
-    private static readonly Rect2 Pier = new(38, -1.5f, 26, 3);
-
-    private static readonly Vector3 SpawnPoint = new(12, 0, -4);
+    /// <summary>The bot stands east of spawn and fishes the open lake (a straight walk over land from spawn).</summary>
+    private const float BotX = 20, BotZ = -5, BotYaw = 0;
 
     private enum Stall { Market, BaitShop }
     private static readonly (Stall Kind, string Name, Vector3 Position, Color Roof)[] Stalls =
@@ -63,11 +59,12 @@ public partial class FishingSlice : Node3D
     private const float StallReach = 3.5f;
     private static readonly Rarity[] ChumTiers = [Rarity.Common, Rarity.Uncommon, Rarity.Rare];
 
-    private const float MoveSpeed = 6f;
     private const float AimTurnSpeed = 1.6f;
     private const double PowerCycleSeconds = 1.2;
+    /// <summary>The host takes one chum throw per 30 s and drops the rest; wait a little longer than that.</summary>
+    private const double ChumCooldownSeconds = 31;
 
-    private readonly List<FishingEvent> _events = [];
+    private readonly FishingTuning _tuning = new();
     private readonly Random _rng = new();
     private IReadOnlyList<FishDefinition> _roster = null!;
     private PlayerProgress _progress = null!;
@@ -75,9 +72,15 @@ public partial class FishingSlice : Node3D
     private string _savePath = "";
     private Rarity _chumTier = Rarity.Common;
     private Stall? _openStall;
-    private FishingSession _session = null!;
-    private WorldState _world = null!;
+    private LoopbackHub _hub = null!;
+    private GameHost _host = null!;
+    private GameClient _client = null!;
+    private BotPlayer? _bot;
+    private bool _worldHooked;
     private SliceHud _hud = null!;
+
+    /// <summary>The world as this player sees it: a mirror of the host's.</summary>
+    private WorldState World => _client.World;
 
     private Node3D _player = null!;
     private Camera3D _camera = null!;
@@ -91,21 +94,41 @@ public partial class FishingSlice : Node3D
     private GodotEnvironment _environment = null!;
 
     private readonly Dictionary<SpotEvent, Node3D> _eventVisuals = [];
-    private double _nextEventRollHour = 1;
+
+    private sealed class RemoteVisual
+    {
+        public required Node3D Body;
+        public required MeshInstance3D Bobber;
+        public required ImmediateMesh Line;
+        public required MeshInstance3D LineNode;
+        public FishingState LastState;
+        public double Flight;
+        public Vector3 CastFrom;
+    }
+    private readonly Dictionary<ulong, RemoteVisual> _remotes = [];
 
     private int _baitIndex;
     private bool _charging;
     private double _chargeTime;
     private bool _needRelease;
-    private Vector3 _landing;
     private Vector3 _castFrom;
     private double _flight;
     private double _clock;
-    private WaterZone? _castWater;
+    private FishingState _lastLineState = FishingState.Idle;
+    private string _castBait = Shop.FreeBait;
+    /// <summary>A cast went to the host and its answer hasn't come back yet.</summary>
+    private bool _castPending;
+    private double _castPendingSince;
+    private double _lastChumAt = double.NegativeInfinity;
+    private Vector3 _sentPosition = new(float.NaN, 0, 0);
+    private float _sentYaw;
+    private double _rttMs;
 
     // Autoplay smoke test
     private bool _autoplay;
     private int _autoCatches;
+    private bool _autoWantChum;
+    private bool _autoChumSent;
     private bool _autoChummed;
     private int _autoChumCatch = -1;
     private double _autoTimeout = 300;
@@ -113,20 +136,14 @@ public partial class FishingSlice : Node3D
     public override void _Ready()
     {
         SliceInput.Register();
-        _autoplay = OS.GetCmdlineUserArgs().Contains("--autoplay");
+        var args = OS.GetCmdlineUserArgs();
+        _autoplay = args.Contains("--autoplay");
+        _rttMs = LatencyArg(args);
 
         var roster = FishDatabase.LoadAll();
         _roster = roster;
         LoadProfile();
-        _session = new FishingSession(roster, new FishingTuning(), _rng);
-        _world = new WorldState(_rng);
-        _world.WeatherChanged += w => _hud.Say($"The weather turns {w.ToString().ToLowerInvariant()}.", 2.5);
-        _world.SpotEventStarted += e => _hud.Say(e.Kind switch
-        {
-            WorldEvent.BirdsDiving => $"Birds are diving out on the {Label(e.Water)}!",
-            WorldEvent.School => $"A school is churning the {Label(e.Water)}!",
-            _ => $"You throw {Lower(e.ChumTier)} chum. {Capital(e.ChumTier + 1)} fish gather here for a while.",
-        }, 3);
+        StartLobby();
 
         BuildEnvironment();
         BuildWorld();
@@ -137,10 +154,13 @@ public partial class FishingSlice : Node3D
 
         if (_autoplay)
         {
-            _world.SeasonOverride = Season.Spring;
-            _world.AdvanceHours(9 - _world.TimeOfDayHours);
+            _host.World.SeasonOverride = Season.Spring;
+            _host.World.AdvanceHours(9 - _host.World.TimeOfDayHours);
+            _host.SyncWorldNow();
             GD.Print($"AUTOPLAY: {roster.Count} fish loaded");
         }
+        if (_autoplay || args.Contains("--bot")) ToggleBot();
+        if (_rttMs > 0) GD.Print($"Simulating {_rttMs:0} ms round trip to the host");
         _hud.Say(roster.Count > 0 ? "Face the lake and hold Space to cast." : "No fish data loaded: check the Output panel.", 5);
         if (_loaded.Status == LoadStatus.TooNew)
             _hud.Say("This save is from a newer version of the game. Progress this session won't be saved.", 8, new Color(1f, 0.4f, 0.35f));
@@ -148,11 +168,101 @@ public partial class FishingSlice : Node3D
             _hud.Say("Your save couldn't be read, so a fresh one was started. The old file was kept as save.json.bak.", 8, new Color(1f, 0.4f, 0.35f));
     }
 
+    // ---- The lobby: a host, this player's client and maybe a bot, all on one loopback hub ----
+
+    private static double LatencyArg(string[] args)
+    {
+        foreach (var a in args)
+        {
+            if (a == "--latency") return 150;
+            if (a.StartsWith("--latency=") && double.TryParse(a["--latency=".Length..], out var ms)) return Math.Max(0, ms);
+        }
+        return 0;
+    }
+
+    private void StartLobby()
+    {
+        _hub = new LoopbackHub { OneWayDelaySeconds = _rttMs / 2000 };
+        _host = new GameHost(_hub.Connect(HostId), _roster, new Random(), _tuning)
+        {
+            // A local player sees the bite at once, so the window only needs slack when latency is simulated.
+            BiteSlackSeconds = _rttMs > 0 ? 0.25 : 0,
+        };
+        _host.Log += m => GD.Print($"Host: {m}");
+
+        _client = new GameClient(_hub.Connect(LocalId), HostId, _roster);
+        _host.AddMember(LocalId);
+        _client.Connect();
+        _client.OwnNews += OnFishingEvent;
+        _client.OtherNews += OnOtherNews;
+        _client.Refused += OnRefused;
+        _client.Corrected += (x, y, z) =>
+        {
+            _player.GlobalPosition = new Vector3(x, y, z);
+            _sentPosition = _player.GlobalPosition;
+            GD.Print($"Host corrected the player to ({x:0.0}, {z:0.0})");
+        };
+        _client.OwnChumThrown += OnOwnChumThrown;
+        _client.PlayerLeft += RemoveRemote;
+    }
+
+    /// <summary>
+    /// World toasts start once the host has welcomed us, so the first sync doesn't announce the weather
+    /// as if it had just changed.
+    /// </summary>
+    private void HookWorldEvents()
+    {
+        _worldHooked = true;
+        World.WeatherChanged += w => _hud.Say($"The weather turns {w.ToString().ToLowerInvariant()}.", 2.5);
+        World.SpotEventStarted += e => _hud.Say(e.Kind switch
+        {
+            WorldEvent.BirdsDiving => $"Birds are diving out on the {Label(e.Water)}!",
+            WorldEvent.School => $"A school is churning the {Label(e.Water)}!",
+            _ when e.ByPlayer == _client.Id => $"You throw {Lower(e.ChumTier)} chum. {Capital(e.ChumTier + 1)} fish gather here for a while.",
+            _ => $"{PlayerName(e.ByPlayer)} threw {Lower(e.ChumTier)} chum in the {Label(e.Water)}.",
+        }, 3);
+    }
+
+    private void ToggleBot()
+    {
+        if (_bot is null)
+        {
+            var botClient = new GameClient(_hub.Connect(BotId), HostId, _roster);
+            _host.AddMember(BotId);
+            _bot = new BotPlayer(botClient, BotX, BotZ, BotYaw) { ReactionSeconds = 0.25 };
+            _bot.Start();
+            _hud.Say("A bot joined. It walks to the lake and fishes.", 2.5);
+        }
+        else
+        {
+            _host.RemoveMember(BotId);
+            _hub.Disconnect(BotId);
+            _bot = null;
+            _hud.Say("The bot left.", 2);
+        }
+    }
+
+    private static string PlayerName(ulong id) => id == BotId ? "The bot" : $"Player {id}";
+
+    /// <summary>On our side of the game we're idle: no line out and no cast waiting on the host.</summary>
+    private bool LocalIdle => _client.Line.State == FishingState.Idle && !_castPending;
+
     public override void _Process(double delta)
     {
         _clock += delta;
-        _world.Tick(delta);
-        RollSpotEvents();
+        _hub.Advance(delta);
+        _host.Tick(delta);
+        _client.Tick(delta);
+        _bot?.Tick(delta);
+        if (!_worldHooked && _client.Welcomed) HookWorldEvents();
+        if (_client.RejectedReason is { } rejected) { GD.PrintErr($"The host refused us: {rejected}"); GetTree().Quit(1); return; }
+
+        var line = _client.Line;
+        if (line.State != FishingState.Idle) _castPending = false;
+        else if (_castPending && _clock - _castPendingSince > 2 + _rttMs / 1000) _castPending = false; // lost answer: let them try again
+        if (line.State == FishingState.Casting && _lastLineState != FishingState.Casting) { _flight = 0; _castFrom = RodTip(); }
+        _lastLineState = line.State;
+
         HandleDebugKeys();
 
         bool fishPressed, fishHeld, fishReleased, cancel;
@@ -175,39 +285,42 @@ public partial class FishingSlice : Node3D
 
         if (!fishHeld) _needRelease = false;
         int baitStep = (Input.IsActionJustPressed(SliceInput.NextBait) ? 1 : 0) - (Input.IsActionJustPressed(SliceInput.PrevBait) ? 1 : 0);
-        if (!uiOpen && baitStep != 0 && _session.State == FishingState.Idle) CycleBait(baitStep);
+        if (!uiOpen && baitStep != 0 && LocalIdle) CycleBait(baitStep);
         if (!uiOpen && Input.IsActionJustPressed(SliceInput.NextChum)) CycleChum();
         if (!uiOpen && Input.IsActionJustPressed(SliceInput.ThrowChum)) ThrowChum();
 
-        _events.Clear();
-        if (cancel) { _charging = false; _session.Cancel(_events); }
-
-        switch (_session.State)
+        if (cancel)
         {
-            case FishingState.Idle:
-                if (_charging) UpdateCharge(delta, fishHeld, fishReleased);
-                else
-                {
-                    if (!uiOpen) MovePlayer(delta);
-                    if (fishPressed && !_needRelease)
-                    {
-                        _charging = true;
-                        _chargeTime = 0;
-                        if (_progress.BucketFull) _hud.Say("Your bucket is full: new catches go back in the water. Sell or grind at the fish market.", 3);
-                    }
-                }
-                break;
-            case FishingState.Waiting or FishingState.Biting:
-                if (fishPressed) { _session.PressHook(_events); _needRelease = false; }
-                break;
+            _charging = false;
+            if (line.State != FishingState.Idle) _client.Cancel();
         }
 
-        bool reeling = _session.State == FishingState.Reeling && fishHeld;
-        _session.Tick(delta, reeling, _events);
-        foreach (var e in _events) OnFishingEvent(e);
+        if (LocalIdle)
+        {
+            if (_charging) UpdateCharge(delta, fishHeld, fishReleased);
+            else
+            {
+                if (!uiOpen) MovePlayer(delta);
+                if (fishPressed && !_needRelease)
+                {
+                    _charging = true;
+                    _chargeTime = 0;
+                    if (_progress.BucketFull) _hud.Say("Your bucket is full: new catches go back in the water. Sell or grind at the fish market.", 3);
+                }
+            }
+        }
+        else if (line.State is FishingState.Waiting or FishingState.Biting && fishPressed)
+        {
+            _client.Hook();
+            _needRelease = false;
+        }
+
+        _client.SetReeling(line.State == FishingState.Reeling && fishHeld);
+        SendPosition();
 
         UpdateCamera();
         UpdateBobberAndLine(delta);
+        UpdateRemotes(delta);
         UpdateAimMarker();
         UpdateEventVisuals();
         UpdateSky();
@@ -224,6 +337,12 @@ public partial class FishingSlice : Node3D
 
     private double Power => 1 - Math.Abs(1 - (_chargeTime / PowerCycleSeconds * 2 % 2)); // ping-pong 0..1
 
+    private float Yaw => _player.Rotation.Y;
+
+    /// <summary>
+    /// Releasing the charge asks the host to cast. Landing on land is caught here first so the player gets
+    /// the message at once; the host checks again from where it saw us.
+    /// </summary>
     private void UpdateCharge(double delta, bool held, bool released)
     {
         _chargeTime += delta;
@@ -234,7 +353,8 @@ public partial class FishingSlice : Node3D
         _charging = false;
         _needRelease = true;
 
-        var landing = LandingPoint(Power);
+        double power = Power;
+        var landing = LandingPoint(power);
         var water = WaterAt(landing);
         if (water is null)
         {
@@ -242,35 +362,50 @@ public partial class FishingSlice : Node3D
             return;
         }
 
-        _castWater = water;
-        _landing = landing;
-        _castFrom = RodTip();
-        _flight = 0;
-        var conditions = _world.ConditionsAt(DateTime.UtcNow, water.Type, CurrentBait, SpotsAt(landing), landing.X, landing.Z);
-        if (_autoplay && conditions.Chum is { } chum) GD.Print($"AUTOPLAY: casting into {Lower(chum)} chum");
-        _session.Cast(Power, conditions, _events);
+        if (_autoplay && World.ConditionsAt(DateTime.UtcNow, water.Type, CurrentBait, SpotsAt(landing), landing.X, landing.Z).Chum is { } chum)
+            GD.Print($"AUTOPLAY: casting into {Lower(chum)} chum");
+        _castBait = CurrentBait;
+        _castPending = true;
+        _castPendingSince = _clock;
+        _client.Cast(Yaw, power, _castBait);
     }
 
     private Vector3 LandingPoint(double power)
     {
-        var forward = -_player.GlobalBasis.Z;
-        forward.Y = 0;
-        var p = _player.GlobalPosition + forward.Normalized() * (float)FishingSession.DistanceForPower(_session.Tuning, power);
-        return new Vector3(p.X, 0.05f, p.Z);
+        var p = _player.GlobalPosition;
+        var (x, z) = WorldMap.LandingPoint(p.X, p.Z, Yaw, FishingSession.DistanceForPower(_tuning, power));
+        return new Vector3(x, 0.05f, z);
     }
 
-    /// <summary>The water at a point, or null on land (the pier counts as land).</summary>
-    private static WaterZone? WaterAt(Vector3 p)
+    private static WaterZone? WaterAt(Vector3 p) => WorldMap.WaterAt(p.X, p.Z);
+
+    private static HashSet<SpotFeature> SpotsAt(Vector3 p) => WorldMap.SpotsAt(p.X, p.Z);
+
+    private Vector3 LineLanding => new(_client.Line.LandX, 0.05f, _client.Line.LandZ);
+
+    /// <summary>Tells the host where we stand and face, when that changed. The client sends at most 15 a second.</summary>
+    private void SendPosition()
     {
-        var q = new Vector2(p.X, p.Z);
-        return Pier.HasPoint(q) ? null : Waters.FirstOrDefault(w => w.Area.HasPoint(q));
+        var p = _player.GlobalPosition;
+        if (p.DistanceSquaredTo(_sentPosition) < 0.0001f && Mathf.Abs(Mathf.AngleDifference(Yaw, _sentYaw)) < 0.01f) return;
+        _sentPosition = p;
+        _sentYaw = Yaw;
+        _client.Move(p.X, p.Y, p.Z, Yaw);
     }
 
-    private static HashSet<SpotFeature> SpotsAt(Vector3 p)
+    private void OnRefused(ActionRejected m)
     {
-        var water = WaterAt(p);
-        var q = new Vector2(p.X, p.Z);
-        return water is null ? [] : Spots.Where(s => s.Water == water.Type && s.Area.HasPoint(q)).Select(s => s.Feature).ToHashSet();
+        if (m.For == MessageType.CastRequest) _castPending = false;
+        _hud.Say((m.For, m.Code) switch
+        {
+            (MessageType.ChumThrow, RejectCode.LandsOnLand) => "Face the water to throw chum.",
+            (MessageType.ChumThrow, RejectCode.Busy) => "Throw chum before you cast.",
+            (_, RejectCode.LandsOnLand) => "That would land on grass. Aim at the water.",
+            (_, RejectCode.Busy) => "Your line is already out.",
+            (_, RejectCode.UnknownBait) => "The host doesn't know that bait.",
+            _ => $"The host refused that ({m.Code}).",
+        }, 2);
+        if (_autoplay) GD.Print($"AUTOPLAY: host refused {m.For} ({m.Code})");
     }
 
     private static string Label(WaterType w) => w.ToString().ToLowerInvariant();
@@ -281,30 +416,16 @@ public partial class FishingSlice : Node3D
         return names.Count == 0 ? "open water" : string.Join(", ", names);
     }
 
-    // ---- Spot events: birds diving and schools come and go on salt water ----
-
-    private void RollSpotEvents()
-    {
-        if (_world.TotalHours < _nextEventRollHour) return;
-        _nextEventRollHour = _world.TotalHours + 1;
-        if (_world.SpotEvents.Count(e => e.Kind != WorldEvent.Chum) >= 3 || _rng.NextDouble() > 0.5) return;
-
-        var kind = _rng.Next(2) == 0 ? WorldEvent.BirdsDiving : WorldEvent.School;
-        var zone = Waters.First(w => w.Type == (_rng.Next(2) == 0 ? WaterType.Coast : WaterType.Offshore));
-        const float radius = 5;
-        float x = zone.Area.Position.X + radius + (float)_rng.NextDouble() * Math.Max(0, zone.Area.Size.X - 2 * radius);
-        float z = zone.Area.Position.Y + radius + (float)_rng.NextDouble() * Math.Max(0, zone.Area.Size.Y - 2 * radius);
-        _world.StartSpotEvent(kind, zone.Type, x, z, radius, 1.5);
-    }
+    // ---- Spot events: the host starts birds diving and schools on salt water; players throw chum ----
 
     private void UpdateEventVisuals()
     {
-        foreach (var gone in _eventVisuals.Keys.Where(e => !_world.SpotEvents.Contains(e)).ToList())
+        foreach (var gone in _eventVisuals.Keys.Where(e => !World.SpotEvents.Contains(e)).ToList())
         {
             _eventVisuals[gone].QueueFree();
             _eventVisuals.Remove(gone);
         }
-        foreach (var e in _world.SpotEvents)
+        foreach (var e in World.SpotEvents)
         {
             if (!_eventVisuals.TryGetValue(e, out var node)) _eventVisuals[e] = node = BuildEventVisual(e);
             if (e.Kind == WorldEvent.Chum) node.Scale = Vector3.One * (1 + Mathf.Sin((float)_clock * 2) * 0.04f);
@@ -347,22 +468,25 @@ public partial class FishingSlice : Node3D
 
     private Vector3 RodTip() => _player.GlobalTransform * new Vector3(0.35f, 2.1f, -1.3f);
 
-    // ---- Events ----
+    private string CastWaterName => (WorldMap.WaterAt(_client.Line.LandX, _client.Line.LandZ)?.Name ?? "water").ToLowerInvariant();
+
+    // ---- Events: what the host says happened on our line ----
 
     private void OnFishingEvent(FishingEvent e)
     {
         switch (e.Kind)
         {
-            case FishingEventKind.Landed: _hud.Say($"Waiting for a bite in the {_castWater!.Name.ToLowerInvariant()}...", 2.5); break;
-            case FishingEventKind.Bite: _hud.Say("!", _session.Tuning.BiteWindowSeconds, new Color(1f, 0.85f, 0.2f)); break;
+            case FishingEventKind.Landed: _hud.Say($"Waiting for a bite in the {CastWaterName}...", 2.5); break;
+            case FishingEventKind.Bite: _hud.Say("!", _tuning.BiteWindowSeconds, new Color(1f, 0.85f, 0.2f)); break;
             case FishingEventKind.TooEarly: _hud.Say("Too early. You spooked it.", 2); break;
             case FishingEventKind.Hooked:
-                string bait = CurrentBait;
+                // The host doesn't track bait stock: we spend the bait this cast was made with.
+                string bait = _castBait;
                 _progress.OnHooked(bait);
                 if (_progress.HasBait(bait)) _hud.Say("Hooked! Reel while it rests, let go when it tugs.", 2.5);
                 else
                 {
-                    _baitIndex = Baits.All.ToList().IndexOf(Shop.FreeBait);
+                    if (CurrentBait == bait) _baitIndex = Baits.All.ToList().IndexOf(Shop.FreeBait);
                     _hud.Say($"Hooked! That was your last {Baits.DisplayName(bait)}: back to worms.", 3);
                 }
                 SaveProfile();
@@ -388,6 +512,26 @@ public partial class FishingSlice : Node3D
         if (_autoplay && e.Kind is not FishingEventKind.Caught) GD.Print($"AUTOPLAY: {e.Kind}");
     }
 
+    private void OnOtherNews(ulong player, FishingEvent e)
+    {
+        if (e.Kind == FishingEventKind.Caught && e.Fish is { } fish)
+        {
+            _hud.AddCatch($"{PlayerName(player)}: {fish.Name}  {e.SizeCm:0.0} cm");
+            if (LocalIdle && !_charging) _hud.Say($"{PlayerName(player)} caught a {fish.Name}!", 2);
+        }
+    }
+
+    private void OnOwnChumThrown(Rarity tier)
+    {
+        if (!_progress.UseChum(tier)) GD.PushWarning($"The host took {tier} chum we don't have");
+        SaveProfile();
+        if (_autoplay)
+        {
+            _autoChummed = true;
+            GD.Print($"AUTOPLAY: host accepted {Lower(tier)} chum");
+        }
+    }
+
     // ---- Per-frame visuals ----
 
     private void MovePlayer(double delta)
@@ -397,8 +541,8 @@ public partial class FishingSlice : Node3D
         if (input == Vector2.Zero) return;
 
         var dir = new Vector3(input.X, 0, input.Y).Rotated(Vector3.Up, _cameraYaw).Normalized();
-        var next = _player.GlobalPosition + dir * MoveSpeed * (float)delta;
-        if (WaterAt(next) is null && next.X > -58 && next.X < 64 && Mathf.Abs(next.Z) < 58) _player.GlobalPosition = next;
+        var next = _player.GlobalPosition + dir * WorldMap.MoveSpeed * (float)delta;
+        if (WorldMap.Walkable(next.X, next.Z)) _player.GlobalPosition = next;
         _player.Rotation = new Vector3(0, Mathf.Atan2(-dir.X, -dir.Z), 0);
     }
 
@@ -414,40 +558,110 @@ public partial class FishingSlice : Node3D
 
     private void UpdateBobberAndLine(double delta)
     {
-        var state = _session.State;
-        _bobber.Visible = state != FishingState.Idle;
+        var line = _client.Line;
+        _bobber.Visible = line.State != FishingState.Idle;
         _lineMesh.ClearSurfaces();
         if (!_bobber.Visible) return;
 
-        Vector3 pos;
-        float t = (float)_clock;
-        switch (state)
+        if (line.State == FishingState.Casting) _flight += delta;
+        var pos = BobberAt(line, _player, _castFrom, _flight, (float)_clock);
+        _bobber.GlobalPosition = pos;
+        DrawLine(_lineMesh, RodTip(), pos);
+    }
+
+    /// <summary>Where a line's bobber is drawn, for our line and for other players' lines alike.</summary>
+    private Vector3 BobberAt(LineView line, Node3D angler, Vector3 castFrom, double flight, float t)
+    {
+        var landing = new Vector3(line.LandX, 0.05f, line.LandZ);
+        switch (line.State)
         {
             case FishingState.Casting:
-                _flight += delta;
-                float k = Mathf.Clamp((float)(_flight / _session.Tuning.FlightSeconds), 0, 1);
-                pos = _castFrom.Lerp(_landing, k) + Vector3.Up * (4f * k * (1 - k) * 3f);
-                break;
+                float k = Mathf.Clamp((float)(flight / _tuning.FlightSeconds), 0, 1);
+                return castFrom.Lerp(landing, k) + Vector3.Up * (4f * k * (1 - k) * 3f);
             case FishingState.Biting:
-                pos = _landing + Vector3.Down * 0.3f + new Vector3(Mathf.Sin(t * 40) * 0.05f, 0, 0);
-                break;
+                return landing + Vector3.Down * 0.3f + new Vector3(Mathf.Sin(t * 40) * 0.05f, 0, 0);
             case FishingState.Reeling:
-                var shore = _player.GlobalPosition - _player.GlobalBasis.Z * 1.5f;
+                var shore = angler.GlobalPosition - angler.GlobalBasis.Z * 1.5f;
                 shore.Y = 0.05f;
-                pos = _landing.Lerp(shore, (float)_session.Progress);
-                if (_session.FishThrashing) pos += new Vector3(Mathf.Sin(t * 37) * 0.25f, -0.15f, Mathf.Cos(t * 31) * 0.25f);
-                else if (_session.FishWindingUp) pos += new Vector3(Mathf.Sin(t * 60) * 0.08f, Mathf.Sin(t * 25) * 0.08f, 0);
-                break;
+                var pos = landing.Lerp(shore, line.Progress);
+                if (line.Thrashing) pos += new Vector3(Mathf.Sin(t * 37) * 0.25f, -0.15f, Mathf.Cos(t * 31) * 0.25f);
+                else if (line.WindingUp) pos += new Vector3(Mathf.Sin(t * 60) * 0.08f, Mathf.Sin(t * 25) * 0.08f, 0);
+                return pos;
             default:
-                pos = _landing + Vector3.Up * (Mathf.Sin(t * 2.2f) * 0.04f);
-                break;
+                return landing + Vector3.Up * (Mathf.Sin(t * 2.2f) * 0.04f);
         }
-        _bobber.GlobalPosition = pos;
+    }
 
-        _lineMesh.SurfaceBegin(Godot.Mesh.PrimitiveType.Lines);
-        _lineMesh.SurfaceAddVertex(RodTip());
-        _lineMesh.SurfaceAddVertex(pos);
-        _lineMesh.SurfaceEnd();
+    private static void DrawLine(ImmediateMesh mesh, Vector3 from, Vector3 to)
+    {
+        mesh.SurfaceBegin(Godot.Mesh.PrimitiveType.Lines);
+        mesh.SurfaceAddVertex(from);
+        mesh.SurfaceAddVertex(to);
+        mesh.SurfaceEnd();
+    }
+
+    // ---- Other players: drawn from what the host relays ----
+
+    private void UpdateRemotes(double delta)
+    {
+        float t = (float)_clock;
+        foreach (var (id, p) in _client.Others)
+        {
+            var target = new Vector3(p.X, p.Y, p.Z);
+            if (!_remotes.TryGetValue(id, out var v))
+            {
+                _remotes[id] = v = BuildRemote(id);
+                v.Body.GlobalPosition = target;
+            }
+            // Positions come 10 times a second: glide between them.
+            v.Body.GlobalPosition = v.Body.GlobalPosition.Lerp(target, Mathf.Clamp((float)delta * 12, 0, 1));
+            v.Body.Rotation = new Vector3(0, Mathf.LerpAngle(v.Body.Rotation.Y, p.Yaw, Mathf.Clamp((float)delta * 12, 0, 1)), 0);
+
+            var rodTip = v.Body.GlobalTransform * new Vector3(0.35f, 2.1f, -1.3f);
+            if (p.Line.State == FishingState.Casting && v.LastState != FishingState.Casting) { v.Flight = 0; v.CastFrom = rodTip; }
+            v.LastState = p.Line.State;
+            if (p.Line.State == FishingState.Casting) v.Flight += delta;
+
+            v.Bobber.Visible = p.Line.State != FishingState.Idle;
+            v.Line.ClearSurfaces();
+            if (!v.Bobber.Visible) continue;
+            var pos = BobberAt(p.Line, v.Body, v.CastFrom, v.Flight, t);
+            v.Bobber.GlobalPosition = pos;
+            DrawLine(v.Line, rodTip, pos);
+        }
+    }
+
+    private RemoteVisual BuildRemote(ulong id)
+    {
+        var body = new Node3D();
+        AddChild(body);
+        body.AddChild(Mesh(new CapsuleMesh { Radius = 0.4f, Height = 1.6f }, new Color(0.55f, 0.75f, 0.95f), new Vector3(0, 0.8f, 0)));
+        body.AddChild(Mesh(new SphereMesh { Radius = 0.14f, Height = 0.28f }, new Color(0.2f, 0.15f, 0.1f), new Vector3(0, 1.3f, -0.38f)));
+        var rod = Mesh(new CylinderMesh { TopRadius = 0.02f, BottomRadius = 0.04f, Height = 1.8f }, new Color(0.35f, 0.22f, 0.12f), new Vector3(0.35f, 1.5f, -0.7f));
+        rod.Rotation = new Vector3(-1.0f, 0, 0);
+        body.AddChild(rod);
+        body.AddChild(new Label3D { Text = PlayerName(id), FontSize = 40, PixelSize = 0.015f, OutlineSize = 8, Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, Position = new Vector3(0, 2.2f, 0) });
+
+        var bobber = Mesh(new SphereMesh { Radius = 0.22f, Height = 0.44f }, new Color(0.95f, 0.85f, 0.2f), Vector3.Zero);
+        bobber.Visible = false;
+        AddChild(bobber);
+        var line = new ImmediateMesh();
+        var lineNode = new MeshInstance3D
+        {
+            Mesh = line,
+            MaterialOverride = new StandardMaterial3D { ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded, AlbedoColor = new Color(0.95f, 0.95f, 0.95f) },
+        };
+        AddChild(lineNode);
+        return new RemoteVisual { Body = body, Bobber = bobber, Line = line, LineNode = lineNode };
+    }
+
+    private void RemoveRemote(ulong id)
+    {
+        if (!_remotes.Remove(id, out var v)) return;
+        v.Body.QueueFree();
+        v.Bobber.QueueFree();
+        v.LineNode.QueueFree();
+        if (!_autoplay) _hud.Say($"{PlayerName(id)} left.", 2);
     }
 
     private void UpdateAimMarker()
@@ -462,9 +676,9 @@ public partial class FishingSlice : Node3D
     /// <summary>Daylight follows the clock; weather darkens the sky and adds fog. These are the signals players read.</summary>
     private void UpdateSky()
     {
-        double h = _world.TimeOfDayHours;
+        double h = World.TimeOfDayHours;
         float day = Mathf.Clamp((float)Math.Sin((h - 6) / 12 * Math.PI), 0, 1); // 0 at night, 1 at noon
-        float gloom = _world.Weather switch { Weather.Cloudy => 0.3f, Weather.Rain => 0.5f, Weather.Storm => 0.7f, Weather.Fog => 0.35f, _ => 0f };
+        float gloom = World.Weather switch { Weather.Cloudy => 0.3f, Weather.Rain => 0.5f, Weather.Storm => 0.7f, Weather.Fog => 0.35f, _ => 0f };
 
         var dayTop = new Color(0.35f, 0.55f, 0.85f).Lerp(new Color(0.45f, 0.48f, 0.52f), gloom);
         var nightTop = new Color(0.03f, 0.04f, 0.1f);
@@ -473,80 +687,86 @@ public partial class FishingSlice : Node3D
         _sun.LightEnergy = 0.05f + day * (0.9f - gloom * 0.8f);
         _sun.Rotation = new Vector3(-Mathf.Lerp(0.15f, 1.2f, day), 0.6f, 0);
         _environment.AmbientLightEnergy = 0.12f + day * 0.3f;
-        _environment.FogEnabled = _world.Weather is Weather.Fog or Weather.Rain or Weather.Storm;
-        _environment.FogDensity = _world.Weather == Weather.Fog ? 0.04f : 0.012f;
+        _environment.FogEnabled = World.Weather is Weather.Fog or Weather.Rain or Weather.Storm;
+        _environment.FogDensity = World.Weather == Weather.Fog ? 0.04f : 0.012f;
     }
 
     private void UpdateHud()
     {
         var now = DateTime.UtcNow;
-        var aimPoint = _session.State != FishingState.Idle ? _landing : LandingPoint(_charging ? Power : 0.5);
-        var aimWater = _session.State != FishingState.Idle ? _castWater : WaterAt(aimPoint);
-        string season = _world.SeasonAt(now) + (_world.SeasonOverride is null ? "" : " (debug)");
-        string tide = _world.TideAt(now) + (_world.TideOverride is null ? "" : " (debug)");
-        string moon = _world.MoonAt(now) + (_world.MoonOverride is null ? "" : " (debug)");
+        var line = _client.Line;
+        var aimPoint = line.State != FishingState.Idle ? LineLanding : LandingPoint(_charging ? Power : 0.5);
+        var aimWater = WaterAt(aimPoint);
+        string season = World.SeasonAt(now) + (World.SeasonOverride is null ? "" : " (debug)");
+        string tide = World.TideAt(now) + (World.TideOverride is null ? "" : " (debug)");
+        string moon = World.MoonAt(now) + (World.MoonOverride is null ? "" : " (debug)");
         string water = "-";
         if (aimWater is not null)
         {
-            var c = _world.ConditionsAt(now, aimWater.Type, Baits.All[_baitIndex], SpotsAt(aimPoint), aimPoint.X, aimPoint.Z);
+            var c = World.ConditionsAt(now, aimWater.Type, line.State != FishingState.Idle ? _castBait : CurrentBait, SpotsAt(aimPoint), aimPoint.X, aimPoint.Z);
             var extras = c.EventSet.Where(e => e != WorldEvent.AfterRain).Select(e => FactorValues.Name(e).Replace('_', ' '));
             water = $"{aimWater.Name} ({string.Join(", ", new[] { SpotLabel(c.SpotSet) }.Concat(extras))}), {c.Temperature.ToString().ToLowerInvariant()}";
         }
-        string sky = _world.Weather + (_world.AfterRain && _world.Weather is not (Weather.Rain or Weather.Storm) ? ", after rain" : "");
+        string sky = World.Weather + (World.AfterRain && World.Weather is not (Weather.Rain or Weather.Storm) ? ", after rain" : "");
         var profile = _progress.Profile;
         string chum = ChumTiers.All(t => profile.ChumCount(t) == 0) ? "none"
             : string.Join(", ", ChumTiers.Where(t => profile.ChumCount(t) > 0)
                 .Select(t => $"{Lower(t)} x{profile.ChumCount(t)}{(t == _chumTier ? " (C)" : "")}"));
+        string online = _client.Others.Count > 0 ? $"   Players: {_client.Others.Count + 1}" : "";
+        string lag = _rttMs > 0 ? $"   Ping: {_rttMs:0} ms (simulated)" : "";
         _hud.SetConditions(
-            $"{WorldState.FormatTime(_world.TimeOfDayHours)} ({GameCalendar.PeriodAt(_world.TimeOfDayHours)})   {sky}\n" +
+            $"{WorldState.FormatTime(World.TimeOfDayHours)} ({GameCalendar.PeriodAt(World.TimeOfDayHours)})   {sky}{online}{lag}\n" +
             $"Season: {season}   Tide: {tide}   Moon: {moon}\n" +
             $"Bait: {BaitName} {BaitStock(CurrentBait)}\n" +
             $"Water: {water}\n" +
             $"Bucket: {profile.Bucket.Count}/{Shop.BucketCapacity}   Chum: {chum}");
         _hud.SetCoins(profile.Coins);
         var stall = NearbyStall();
-        _hud.SetPrompt(stall is { } st && !_hud.MenuOpen && !_hud.JournalOpen && _session.State == FishingState.Idle ? $"T: {st.Name}" : "");
+        _hud.SetPrompt(stall is { } st && !_hud.MenuOpen && !_hud.JournalOpen && LocalIdle ? $"T: {st.Name}" : "");
 
         _hud.ShowPower(_charging, Power);
-        string fishState = _session.FishThrashing ? "It's thrashing! Let go!" : _session.FishWindingUp ? "It's tugging..." : "Reel!";
-        _hud.ShowFight(_session.State == FishingState.Reeling, _session.Tension, _session.Progress, fishState);
+        string fishState = line.Thrashing ? "It's thrashing! Let go!" : line.WindingUp ? "It's tugging..." : "Reel!";
+        _hud.ShowFight(line.State == FishingState.Reeling, line.Tension, line.Progress, fishState);
     }
 
+    /// <summary>Debug keys change the host's world (it is ours to change in a local lobby); the mirror follows on the next sync.</summary>
     private void HandleDebugKeys()
     {
+        var world = _host.World;
+        bool changed = true;
         if (Input.IsActionJustPressed(SliceInput.DebugWeather))
         {
             var all = Enum.GetValues<Weather>();
-            _world.SetWeather(all[(Array.IndexOf(all, _world.Weather) + 1) % all.Length]);
+            world.SetWeather(all[(Array.IndexOf(all, world.Weather) + 1) % all.Length]);
         }
-        if (Input.IsActionJustPressed(SliceInput.DebugTime)) _world.AdvanceHours(1);
-        if (Input.IsActionJustPressed(SliceInput.DebugSeason))
-            _world.SeasonOverride = _world.SeasonOverride switch
+        else if (Input.IsActionJustPressed(SliceInput.DebugTime)) world.AdvanceHours(1);
+        else if (Input.IsActionJustPressed(SliceInput.DebugSeason))
+            world.SeasonOverride = world.SeasonOverride switch
             {
                 null => Season.Spring, Season.Spring => Season.Summer, Season.Summer => Season.Autumn,
                 Season.Autumn => Season.Winter, _ => null,
             };
-        if (Input.IsActionJustPressed(SliceInput.DebugTide))
-            _world.TideOverride = _world.TideOverride switch
+        else if (Input.IsActionJustPressed(SliceInput.DebugTide))
+            world.TideOverride = world.TideOverride switch
             {
                 null => Tide.Low, Tide.Low => Tide.Rising, Tide.Rising => Tide.High, Tide.High => Tide.Falling, _ => null,
             };
-        if (Input.IsActionJustPressed(SliceInput.DebugMoon))
-            _world.MoonOverride = _world.MoonOverride switch
+        else if (Input.IsActionJustPressed(SliceInput.DebugMoon))
+            world.MoonOverride = world.MoonOverride switch
             {
                 null => MoonPhase.New, MoonPhase.New => MoonPhase.Waxing, MoonPhase.Waxing => MoonPhase.Full, MoonPhase.Full => MoonPhase.Waning, _ => null,
             };
+        else changed = false;
+        if (changed) _host.SyncWorldNow();
+
         if (Input.IsActionJustPressed(SliceInput.DebugEvent))
         {
-            _nextEventRollHour = 0;
-            var zone = WaterAt(LandingPoint(0.5));
-            if (zone is { Type: WaterType.Coast or WaterType.Offshore })
-            {
-                var p = LandingPoint(0.5);
-                _world.StartSpotEvent(_rng.Next(2) == 0 ? WorldEvent.BirdsDiving : WorldEvent.School, zone.Type, p.X, p.Z, 5, 1.5);
-            }
+            var p = LandingPoint(0.5);
+            if (WaterAt(p) is { Type: WaterType.Coast or WaterType.Offshore } zone)
+                world.StartSpotEvent(_rng.Next(2) == 0 ? WorldEvent.BirdsDiving : WorldEvent.School, zone.Type, p.X, p.Z, 5, 1.5);
             else _hud.Say("Face the coast or open sea to start a spot event.", 2);
         }
+        if (Input.IsActionJustPressed(SliceInput.DebugBot)) ToggleBot();
     }
 
     private string CurrentBait => Baits.All[_baitIndex];
@@ -597,7 +817,7 @@ public partial class FishingSlice : Node3D
     {
         bool interact = !_autoplay && Input.IsActionJustPressed(SliceInput.Interact);
         bool journal = !_autoplay && Input.IsActionJustPressed(SliceInput.Journal);
-        bool idle = _session.State == FishingState.Idle && !_charging;
+        bool idle = LocalIdle && !_charging;
 
         if (_hud.MenuOpen)
         {
@@ -729,22 +949,24 @@ public partial class FishingSlice : Node3D
         _hud.Say($"Chum: {Lower(_chumTier)} x{_progress.Profile.ChumCount(_chumTier)}", 1.5);
     }
 
-    /// <summary>Throws chum where a half-power cast would land (the HUD's Water line shows that spot).</summary>
+    /// <summary>
+    /// Asks the host to throw chum where a half-power cast would land (the HUD's Water line shows that spot).
+    /// It leaves the bucket only when the host says it landed (OnOwnChumThrown).
+    /// </summary>
     private void ThrowChum()
     {
-        if (_session.State != FishingState.Idle || _charging) { _hud.Say("Throw chum before you cast.", 2); return; }
+        if (!LocalIdle || _charging) { _hud.Say("Throw chum before you cast.", 2); return; }
         if (_progress.Profile.ChumCount(_chumTier) == 0)
         {
             var owned = ChumTiers.Where(t => _progress.Profile.ChumCount(t) > 0).ToList();
             if (owned.Count == 0) { _hud.Say("No chum. Grind fish into chum at the fish market.", 2.5); return; }
             _chumTier = owned[0];
         }
-        var p = LandingPoint(0.5);
-        var water = WaterAt(p);
-        if (water is null) { _hud.Say("Face the water to throw chum.", 2); return; }
-        _progress.UseChum(_chumTier);
-        _world.ThrowChum(_chumTier, water.Type, p.X, p.Z);
-        SaveProfile();
+        double wait = _lastChumAt + ChumCooldownSeconds - _clock;
+        if (wait > 0) { _hud.Say($"Let the last chum settle: {Math.Ceiling(wait)} s.", 2); return; }
+        if (WaterAt(LandingPoint(0.5)) is null) { _hud.Say("Face the water to throw chum.", 2); return; }
+        _lastChumAt = _clock;
+        _client.ThrowChum(Yaw, _chumTier);
     }
 
     // ---- Autoplay: casts at half power into the lake, hooks on the bite, reels while the fish rests ----
@@ -753,24 +975,25 @@ public partial class FishingSlice : Node3D
     private void AutoAfterCatch(FishDefinition fish, double sizeCm)
     {
         _autoCatches++;
-        GD.Print($"AUTOPLAY: caught {fish.Id} {sizeCm:0.0} cm in the {_castWater!.Name}, bucket {_progress.Profile.Bucket.Count}");
+        GD.Print($"AUTOPLAY: caught {fish.Id} {sizeCm:0.0} cm in the {CastWaterName}, bucket {_progress.Profile.Bucket.Count}");
 
-        if (!_autoChummed && _progress.CanGrind(Rarity.Common))
+        if (!_autoChumSent && _progress.CanGrind(Rarity.Common))
         {
+            // The line is still settling (this runs inside the host's Caught news): throw once we're idle.
             _progress.Grind(Rarity.Common);
             _chumTier = Rarity.Common;
-            ThrowChum();
-            _autoChummed = _world.SpotEvents.Any(e => e.Kind == WorldEvent.Chum);
+            _autoWantChum = true;
+            _autoChumSent = true;
             _autoChumCatch = _autoCatches;
-            GD.Print($"AUTOPLAY: ground 3 commons, chum thrown: {_autoChummed}");
-            if (!_autoChummed) AutoFail("chum was not thrown");
+            GD.Print("AUTOPLAY: ground 3 commons into chum");
             return;
         }
-        if (!_autoChummed)
+        if (!_autoChumSent)
         {
             if (_autoCatches >= 10) AutoFail("never had three commons to grind");
             return;
         }
+        if (!_autoChummed) { AutoFail("the host never accepted the chum"); return; }
         if (_autoCatches <= _autoChumCatch) return;
         // Keep fishing until the bucket pays for a pack of bread.
         if (_progress.BucketValue < Shop.Prices["bread"])
@@ -789,8 +1012,11 @@ public partial class FishingSlice : Node3D
         bool same = reloaded.Status == LoadStatus.Loaded && a.Coins == b.Coins && a.BaitCount("bread") == b.BaitCount("bread")
             && a.Journal.Count == b.Journal.Count && b.Bucket.Count == 0;
         GD.Print($"AUTOPLAY: sold for {sold}, bread {bought}, coins {a.Coins}, journal {a.Journal.Count} species, reload {reloaded.Status}");
+        bool botSeen = _client.Others.ContainsKey(BotId) && _remotes.ContainsKey(BotId);
+        GD.Print($"AUTOPLAY: bot seen {botSeen}, at {_host.PositionOf(BotId)}, caught {_bot?.Caught}, snapped {_bot?.Snapped}, escaped {_bot?.Escaped}");
         if (sold <= 0 || bought != BuyResult.Bought || !same) AutoFail("progression check failed");
-        else { GD.Print($"AUTOPLAY: PASS, {_autoCatches} catches, chum, sell, buy and save checked"); GetTree().Quit(0); }
+        else if (!botSeen) AutoFail("the bot never showed up");
+        else { GD.Print($"AUTOPLAY: PASS, {_autoCatches} catches through the host, chum, sell, buy, save and a second player checked"); GetTree().Quit(0); }
     }
 
     private void AutoFail(string why)
@@ -804,8 +1030,18 @@ public partial class FishingSlice : Node3D
     private void AutoInput(double delta, out bool pressed, out bool held, out bool released, out bool cancel)
     {
         pressed = held = released = cancel = false;
-        switch (_session.State)
+        var line = _client.Line;
+        if (!_client.Welcomed) return;
+        if (LocalIdle && !_charging && _autoWantChum)
         {
+            _autoWantChum = false;
+            ThrowChum();
+            return;
+        }
+        switch (line.State)
+        {
+            case FishingState.Idle when _castPending:
+                break;
             case FishingState.Idle when !_charging:
                 pressed = true; held = true;
                 _autoChargeTarget = PowerCycleSeconds * 0.5 * 0.5; // power 0.5
@@ -818,7 +1054,7 @@ public partial class FishingSlice : Node3D
                 pressed = true; held = true;
                 break;
             case FishingState.Reeling:
-                held = !_session.FishThrashing && !_session.FishWindingUp && _session.Tension < 0.75;
+                held = !line.Thrashing && !line.WindingUp && line.Tension < 0.75;
                 break;
         }
     }
@@ -850,25 +1086,25 @@ public partial class FishingSlice : Node3D
     {
         AddChild(Mesh(new PlaneMesh { Size = new Vector2(600, 600) }, new Color(0.24f, 0.42f, 0.2f), Vector3.Zero));
 
-        foreach (var w in Waters)
+        foreach (var w in WorldMap.Waters)
         {
-            var center = w.Area.GetCenter();
-            var water = Mesh(new BoxMesh { Size = new Vector3(w.Area.Size.X, 0.1f, w.Area.Size.Y) }, w.Color, new Vector3(center.X, 0.0f, center.Y));
+            var center = w.Area.Center;
+            var water = Mesh(new BoxMesh { Size = new Vector3(w.Area.Width, 0.1f, w.Area.Depth) }, WaterColors[w.Type], new Vector3(center.X, 0.0f, center.Z));
             ((StandardMaterial3D)water.MaterialOverride).Roughness = 0.1f;
             ((StandardMaterial3D)water.MaterialOverride).Metallic = 0.2f;
             AddChild(water);
-            AddChild(new Label3D { Text = w.Name, FontSize = 64, PixelSize = 0.03f, OutlineSize = 12, Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, Modulate = new Color(1, 1, 1, 0.8f), Position = new Vector3(center.X, 4, center.Y) });
+            AddChild(new Label3D { Text = w.Name, FontSize = 64, PixelSize = 0.03f, OutlineSize = 12, Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, Modulate = new Color(1, 1, 1, 0.8f), Position = new Vector3(center.X, 4, center.Z) });
         }
 
-        foreach (var s in Spots)
+        foreach (var s in WorldMap.Spots)
         {
-            var center = s.Area.GetCenter();
-            AddChild(Overlay(new BoxMesh { Size = new Vector3(s.Area.Size.X, 0.02f, s.Area.Size.Y) }, s.Tint with { A = 0.45f }, new Vector3(center.X, 0.07f, center.Y)));
-            AddChild(new Label3D { Text = FactorValues.Name(s.Feature).Replace('_', ' '), FontSize = 48, PixelSize = 0.02f, OutlineSize = 10, Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, Modulate = new Color(1, 1, 1, 0.7f), Position = new Vector3(center.X, 1.2f, center.Y) });
+            var center = s.Area.Center;
+            AddChild(Overlay(new BoxMesh { Size = new Vector3(s.Area.Width, 0.02f, s.Area.Depth) }, SpotTints[s.Feature] with { A = 0.45f }, new Vector3(center.X, 0.07f, center.Z)));
+            AddChild(new Label3D { Text = FactorValues.Name(s.Feature).Replace('_', ' '), FontSize = 48, PixelSize = 0.02f, OutlineSize = 10, Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, Modulate = new Color(1, 1, 1, 0.7f), Position = new Vector3(center.X, 1.2f, center.Z) });
         }
 
-        var pierCenter = Pier.GetCenter();
-        AddChild(Mesh(new BoxMesh { Size = new Vector3(Pier.Size.X, 0.12f, Pier.Size.Y) }, new Color(0.5f, 0.36f, 0.22f), new Vector3(pierCenter.X, 0.06f, pierCenter.Y)));
+        var pier = WorldMap.Pier;
+        AddChild(Mesh(new BoxMesh { Size = new Vector3(pier.Width, 0.12f, pier.Depth) }, new Color(0.5f, 0.36f, 0.22f), new Vector3(pier.Center.X, 0.06f, pier.Center.Z)));
 
         foreach (var (_, name, pos, roof) in Stalls)
         {
@@ -887,7 +1123,7 @@ public partial class FishingSlice : Node3D
 
     private void BuildPlayer()
     {
-        _player = new Node3D { Position = SpawnPoint };
+        _player = new Node3D { Position = new Vector3(WorldMap.SpawnX, 0, WorldMap.SpawnZ) };
         AddChild(_player);
         _player.AddChild(Mesh(new CapsuleMesh { Radius = 0.4f, Height = 1.6f }, new Color(0.95f, 0.75f, 0.45f), new Vector3(0, 0.8f, 0)));
         _player.AddChild(Mesh(new SphereMesh { Radius = 0.14f, Height = 0.28f }, new Color(0.2f, 0.15f, 0.1f), new Vector3(0, 1.3f, -0.38f)));

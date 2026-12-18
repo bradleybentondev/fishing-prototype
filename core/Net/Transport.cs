@@ -17,14 +17,24 @@ public interface ITransport
     int Receive(List<ReceivedPacket> into, int max = 64);
 }
 
-/// <summary>In-memory network for tests and local runs: every transport made from one hub can reach the others.</summary>
+/// <summary>
+/// In-memory network for tests and local runs: every transport made from one hub can reach the others.
+/// With a delay set, packets arrive only once Advance has moved the hub's clock past their send time plus the delay.
+/// </summary>
 public sealed class LoopbackHub
 {
-    private readonly Dictionary<ulong, Queue<ReceivedPacket>> _inboxes = new();
+    private readonly Dictionary<ulong, Queue<(double DeliverAt, ReceivedPacket Packet)>> _inboxes = new();
+
+    /// <summary>Simulated one-way latency in seconds. Zero delivers at once.</summary>
+    public double OneWayDelaySeconds { get; set; }
+
+    public double Now { get; private set; }
+
+    public void Advance(double seconds) => Now += Math.Max(0, seconds);
 
     public ITransport Connect(ulong id)
     {
-        _inboxes[id] = new Queue<ReceivedPacket>();
+        _inboxes[id] = new Queue<(double, ReceivedPacket)>();
         return new Endpoint(this, id);
     }
 
@@ -37,7 +47,7 @@ public sealed class LoopbackHub
         public bool Send(ulong to, ReadOnlySpan<byte> data, Delivery delivery)
         {
             if (!hub._inboxes.TryGetValue(to, out var inbox)) return false;
-            inbox.Enqueue(new ReceivedPacket(id, data.ToArray()));
+            inbox.Enqueue((hub.Now + hub.OneWayDelaySeconds, new ReceivedPacket(id, data.ToArray())));
             return true;
         }
 
@@ -45,7 +55,11 @@ public sealed class LoopbackHub
         {
             if (!hub._inboxes.TryGetValue(id, out var inbox)) return 0;
             int n = 0;
-            while (n < max && inbox.TryDequeue(out var p)) { into.Add(p); n++; }
+            while (n < max && inbox.TryPeek(out var next) && next.DeliverAt <= hub.Now + 1e-9)
+            {
+                into.Add(inbox.Dequeue().Packet);
+                n++;
+            }
             return n;
         }
     }

@@ -1,0 +1,330 @@
+using FishingGame.Core.Fish;
+using FishingGame.Core.Net;
+using FishingGame.Core.World;
+
+namespace FishingGame.Core.Game;
+
+/// <summary>
+/// The lobby's authority. Clients send intents; the host checks them against its own copy of the world
+/// (positions, lines, the map), runs every player's FishingSession, and sends the results to everyone.
+/// Progression is not here: saves are local, so each client records its own catches from the host's news.
+/// </summary>
+public sealed class GameHost
+{
+    private sealed class Player(ulong id, FishingSession session)
+    {
+        public ulong Id { get; } = id;
+        public FishingSession Session { get; } = session;
+        public float X = WorldMap.SpawnX, Y, Z = WorldMap.SpawnZ, Yaw;
+        public ushort Animation;
+        public double LastMoveAt;
+        public bool MoveDirty = true;
+        public bool Reeling;
+        public double LastReelAt = double.NegativeInfinity;
+        public float LandX, LandZ;
+        public FishingState LastSentState = FishingState.Idle;
+        public double LineSentAt = double.NegativeInfinity;
+    }
+
+    /// <summary>How long a ReelInput stays valid. A client that stops sending stops reeling.</summary>
+    public const double ReelHoldSeconds = 0.5;
+    /// <summary>Moves may cover this much more than walking speed allows, plus a fixed slack in meters.</summary>
+    public const float MoveSpeedSlack = 1.5f, MoveDistanceSlack = 1f;
+
+    public const double LineUpdateHz = 15, PositionHz = 10, WorldSyncSeconds = 5;
+
+    private readonly ITransport _net;
+    private readonly IReadOnlyList<FishDefinition> _roster;
+    private readonly Random _rng;
+    private readonly FishingTuning _tuning;
+    private readonly HostMessageGate _gate = new();
+    private readonly Dictionary<ulong, Player> _players = [];
+    private readonly HashSet<ulong> _members = [];
+    private readonly List<ReceivedPacket> _inbox = [];
+    private readonly List<FishingEvent> _events = [];
+    private double _now;
+    private double _nextWorldSync;
+    private double _nextPositions;
+    private double _nextEventRoll = 1;
+
+    public GameHost(ITransport net, IReadOnlyList<FishDefinition> roster, Random rng, FishingTuning? tuning = null, string buildId = "dev")
+    {
+        _net = net;
+        _roster = roster;
+        _rng = rng;
+        _tuning = tuning ?? new FishingTuning();
+        BuildId = buildId;
+        Hash = ContentHash.Of(roster);
+        World = new WorldState(rng);
+        World.WeatherChanged += _ => _nextWorldSync = 0;
+        World.SpotEventStarted += e => Broadcast(ToMessage(e), Delivery.Reliable);
+    }
+
+    public string BuildId { get; }
+    public ulong Hash { get; }
+    public WorldState World { get; }
+
+    /// <summary>Real UTC time for season, tide and moon. Tests can pin it.</summary>
+    public Func<DateTime> UtcNow { get; init; } = () => DateTime.UtcNow;
+
+    /// <summary>
+    /// Extra seconds added to the bite window to cover the round trip: a remote player sees the bite late
+    /// and their hook arrives late. Zero for a purely local game.
+    /// </summary>
+    public double BiteSlackSeconds { get; init; } = 0.25;
+
+    /// <summary>Spawns birds-diving and school events on salt water by itself. Tests turn it off.</summary>
+    public bool RandomSpotEvents { get; init; } = true;
+
+    public IReadOnlyCollection<ulong> Players => _players.Keys;
+
+    /// <summary>Kicks, rejections and dropped intents, for the host's log.</summary>
+    public event Action<string>? Log;
+
+    /// <summary>Sends the world clock, weather and debug overrides on the next tick (after a debug change).</summary>
+    public void SyncWorldNow() => _nextWorldSync = 0;
+
+    public FishingState LineState(ulong player) => _players.TryGetValue(player, out var p) ? p.Session.State : FishingState.Idle;
+    public (float X, float Z) PositionOf(ulong player) => _players.TryGetValue(player, out var p) ? (p.X, p.Z) : (float.NaN, float.NaN);
+
+    /// <summary>A player joined the lobby (Steam callback, or the loopback test). They still have to say Hello.</summary>
+    public void AddMember(ulong id)
+    {
+        _members.Add(id);
+        _gate.AddMember(id);
+    }
+
+    public void RemoveMember(ulong id)
+    {
+        _members.Remove(id);
+        _gate.RemoveMember(id);
+        if (_players.Remove(id)) Broadcast(new PlayerLeft(id), Delivery.Reliable);
+    }
+
+    public void Tick(double dt)
+    {
+        if (dt < 0) return;
+        _now += dt;
+
+        _inbox.Clear();
+        while (_net.Receive(_inbox, 256) > 0)
+        {
+            foreach (var packet in _inbox) Handle(packet);
+            _inbox.Clear();
+        }
+
+        World.Tick(dt);
+        if (RandomSpotEvents) RollSpotEvents();
+
+        foreach (var p in _players.Values)
+        {
+            _events.Clear();
+            bool reeling = p.Reeling && _now - p.LastReelAt <= ReelHoldSeconds;
+            p.Session.Tick(dt, reeling, _events);
+            Announce(p, _events);
+            SendLine(p, force: false);
+        }
+
+        if (_now >= _nextWorldSync)
+        {
+            _nextWorldSync = _now + WorldSyncSeconds;
+            Broadcast(Sync(), Delivery.Reliable);
+        }
+        if (_now >= _nextPositions)
+        {
+            _nextPositions = _now + 1 / PositionHz;
+            foreach (var p in _players.Values.Where(p => p.MoveDirty))
+            {
+                p.MoveDirty = false;
+                Broadcast(new PlayerMoved(p.Id, p.X, p.Y, p.Z, p.Yaw, p.Animation), Delivery.Unreliable, except: p.Id);
+            }
+        }
+    }
+
+    private void Handle(ReceivedPacket packet)
+    {
+        var result = _gate.Accept(packet.From, packet.Data, _now);
+        if (result.Verdict == GateVerdict.Kick)
+        {
+            Log?.Invoke($"Kicked {packet.From}: {result.Detail}");
+            RemoveMember(packet.From);
+            return;
+        }
+        if (result.Verdict != GateVerdict.Accepted)
+        {
+            if (result.Reason == DropReason.NotHelloFirst) Send(packet.From, new ActionRejected(MessageType.Hello, RejectCode.NotHelloFirst), Delivery.Reliable);
+            return;
+        }
+
+        var message = result.Message!;
+        if (message is Hello hello) { Greet(packet.From, hello); return; }
+        if (!_players.TryGetValue(packet.From, out var p)) return;
+
+        switch (message)
+        {
+            case MoveState m: Move(p, m); break;
+            case CastRequest m: Cast(p, m); break;
+            case HookSet:
+                _events.Clear();
+                p.Session.PressHook(_events);
+                Announce(p, _events);
+                SendLine(p, force: false);
+                break;
+            case ReelInput m:
+                if (p.Session.State != FishingState.Reeling) break;
+                p.Reeling = m.Strength >= 0.5f;
+                p.LastReelAt = _now;
+                break;
+            case CancelCast:
+                _events.Clear();
+                p.Session.Cancel(_events);
+                Announce(p, _events);
+                SendLine(p, force: false);
+                break;
+            case ChumThrow m: Chum(p, m); break;
+            // Chat, emotes, cosmetics, scouting, journal sharing, music and props come later.
+        }
+    }
+
+    private void Greet(ulong id, Hello hello)
+    {
+        string? why = hello.ProtocolVersion != ProtocolLimits.ProtocolVersion ? $"Protocol {hello.ProtocolVersion}; the host runs {ProtocolLimits.ProtocolVersion}"
+            : hello.BuildId != BuildId ? $"Game build {hello.BuildId}; the host runs {BuildId}"
+            : hello.ContentPackHash != Hash ? "Your fish data differs from the host's"
+            : null;
+        if (why is not null)
+        {
+            Log?.Invoke($"Rejected {id}: {why}");
+            Send(id, new Rejected(why), Delivery.Reliable);
+            RemoveMember(id);
+            return;
+        }
+        if (_players.ContainsKey(id)) return;
+
+        _gate.MarkGreeted(id);
+        var tuning = _tuning with { BiteWindowSeconds = _tuning.BiteWindowSeconds + BiteSlackSeconds };
+        var player = new Player(id, new FishingSession(_roster, tuning, _rng)) { LastMoveAt = _now };
+        _players[id] = player;
+
+        Send(id, new Welcome(ProtocolLimits.ProtocolVersion), Delivery.Reliable);
+        Send(id, Sync(), Delivery.Reliable);
+        foreach (var e in World.SpotEvents) Send(id, ToMessage(e), Delivery.Reliable);
+        foreach (var other in _players.Values.Where(o => o.Id != id))
+        {
+            Send(id, new PlayerMoved(other.Id, other.X, other.Y, other.Z, other.Yaw, other.Animation), Delivery.Reliable);
+            if (other.Session.State != FishingState.Idle) Send(id, LineOf(other), Delivery.Reliable);
+        }
+        Broadcast(new PlayerMoved(id, player.X, player.Y, player.Z, player.Yaw, player.Animation), Delivery.Reliable, except: id);
+    }
+
+    private void Move(Player p, MoveState m)
+    {
+        double elapsed = _now - p.LastMoveAt;
+        float dx = m.X - p.X, dz = m.Z - p.Z;
+        float distance = MathF.Sqrt(dx * dx + dz * dz);
+        bool moved = distance > 0.01f;
+        float allowed = (float)(WorldMap.MoveSpeed * MoveSpeedSlack * elapsed) + MoveDistanceSlack;
+
+        // The yaw is always taken (players aim while charging); the position only when the move is legal.
+        p.Yaw = m.Yaw;
+        p.Animation = m.AnimationId;
+        p.MoveDirty = true;
+        if (!moved) return;
+
+        bool legal = p.Session.State == FishingState.Idle && distance <= allowed && WorldMap.Walkable(m.X, m.Z) && MathF.Abs(m.Y) < 5;
+        if (!legal)
+        {
+            Send(p.Id, new PlayerCorrection(p.X, p.Y, p.Z), Delivery.Reliable);
+            return;
+        }
+        p.X = m.X; p.Y = m.Y; p.Z = m.Z;
+        p.LastMoveAt = _now;
+    }
+
+    private void Cast(Player p, CastRequest m)
+    {
+        if (p.Session.State != FishingState.Idle) { Reject(p, MessageType.CastRequest, RejectCode.Busy); return; }
+        if (!Baits.All.Contains(m.BaitId)) { Reject(p, MessageType.CastRequest, RejectCode.UnknownBait); return; }
+
+        var (x, z) = WorldMap.LandingPoint(p.X, p.Z, m.Yaw, FishingSession.DistanceForPower(_tuning, m.Power));
+        var water = WorldMap.WaterAt(x, z);
+        if (water is null) { Reject(p, MessageType.CastRequest, RejectCode.LandsOnLand); return; }
+
+        p.Yaw = m.Yaw;
+        p.MoveDirty = true;
+        p.LandX = x; p.LandZ = z;
+        p.Reeling = false;
+        var conditions = World.ConditionsAt(UtcNow(), water.Type, m.BaitId, WorldMap.SpotsAt(x, z), x, z);
+        _events.Clear();
+        p.Session.Cast(m.Power, conditions, _events);
+        Announce(p, _events);
+        SendLine(p, force: true);
+    }
+
+    private void Chum(Player p, ChumThrow m)
+    {
+        if (p.Session.State != FishingState.Idle) { Reject(p, MessageType.ChumThrow, RejectCode.Busy); return; }
+        var (x, z) = WorldMap.LandingPoint(p.X, p.Z, m.Yaw, FishingSession.DistanceForPower(_tuning, 0.5));
+        var water = WorldMap.WaterAt(x, z);
+        if (water is null) { Reject(p, MessageType.ChumThrow, RejectCode.LandsOnLand); return; }
+        World.ThrowChum(m.Tier, water.Type, x, z, p.Id); // broadcast by SpotEventStarted
+    }
+
+    private void Reject(Player p, MessageType type, RejectCode code)
+    {
+        Log?.Invoke($"{p.Id}: {type} refused ({code})");
+        Send(p.Id, new ActionRejected(type, code), Delivery.Reliable);
+    }
+
+    /// <summary>Tells everyone what happened on a line. A bite never names the fish: that's for the hook to reveal.</summary>
+    private void Announce(Player p, List<FishingEvent> events)
+    {
+        foreach (var e in events)
+        {
+            string fish = e.Kind == FishingEventKind.Bite ? "" : e.Fish?.Id ?? "";
+            Broadcast(new FishingNews(p.Id, e.Kind, fish, (float)e.SizeCm), Delivery.Reliable);
+        }
+    }
+
+    private void SendLine(Player p, bool force)
+    {
+        var state = p.Session.State;
+        bool changed = state != p.LastSentState;
+        if (!force && !changed && (state == FishingState.Idle || _now - p.LineSentAt < 1 / LineUpdateHz)) return;
+        p.LastSentState = state;
+        p.LineSentAt = _now;
+        Broadcast(LineOf(p), force || changed ? Delivery.Reliable : Delivery.Unreliable);
+    }
+
+    private static LineUpdate LineOf(Player p) => new(p.Id, p.Session.State, p.LandX, p.LandZ,
+        (float)p.Session.Tension, (float)p.Session.Progress, p.Session.FishThrashing, p.Session.FishWindingUp);
+
+    private WorldSync Sync() => new(World.TotalHours, (float)World.TimeOfDayHours, World.Weather, World.AfterRain,
+        World.SeasonOverride, World.TideOverride, World.MoonOverride);
+
+    private static SpotEventStarted ToMessage(SpotEvent e) =>
+        new(e.Kind, e.ChumTier, e.Water, e.X, e.Z, e.Radius, e.EndsAtHour, e.ByPlayer);
+
+    /// <summary>About every other in-game hour, birds or a school show up somewhere on the coast or offshore.</summary>
+    private void RollSpotEvents()
+    {
+        if (World.TotalHours < _nextEventRoll) return;
+        _nextEventRoll = World.TotalHours + 1;
+        if (World.SpotEvents.Count(e => e.Kind != WorldEvent.Chum) >= 3 || _rng.NextDouble() > 0.5) return;
+
+        var kind = _rng.Next(2) == 0 ? WorldEvent.BirdsDiving : WorldEvent.School;
+        var zone = WorldMap.Waters.First(w => w.Type == (_rng.Next(2) == 0 ? WaterType.Coast : WaterType.Offshore));
+        const float radius = 5;
+        float x = zone.Area.X + radius + (float)_rng.NextDouble() * Math.Max(0, zone.Area.Width - 2 * radius);
+        float z = zone.Area.Z + radius + (float)_rng.NextDouble() * Math.Max(0, zone.Area.Depth - 2 * radius);
+        World.StartSpotEvent(kind, zone.Type, x, z, radius, 1.5);
+    }
+
+    private void Send(ulong to, IServerMessage m, Delivery d) => _net.Send(to, ServerCodec.Encode(m), d);
+
+    private void Broadcast(IServerMessage m, Delivery d, ulong except = 0)
+    {
+        var bytes = ServerCodec.Encode(m);
+        foreach (var id in _players.Keys) if (id != except) _net.Send(id, bytes, d);
+    }
+}

@@ -34,6 +34,7 @@ public static partial class MessageCodec
             case JournalShareChunk m: w.U32(m.ShareId); w.U16(m.Index); w.U16(m.Total); w.Bytes(m.Data); break;
             case NotePlay m: w.U8(m.InstrumentId); w.U8(m.Note); w.U8(m.Velocity); break;
             case PropInteract m: w.U16(m.PropId); w.F32(m.ImpulseX); w.F32(m.ImpulseY); w.F32(m.ImpulseZ); break;
+            case ChumThrow m: w.F32(m.Yaw); w.U8((byte)m.Tier); break;
             default: throw new ArgumentException($"Unknown message {message.GetType().Name}");
         }
         return w.ToArray();
@@ -137,6 +138,13 @@ public static partial class MessageCodec
                     ix *= k; iy *= k; iz *= k;
                 }
                 return new PropInteract(prop, ix, iy, iz);
+            }
+
+            case MessageType.ChumThrow:
+            {
+                if (!r.F32(out var chumYaw) || !r.U8(out var tier)) return null;
+                if (tier > (byte)FishingGame.Core.Fish.Rarity.Rare) { error = "bad chum tier"; return null; }
+                return new ChumThrow(chumYaw, (FishingGame.Core.Fish.Rarity)tier);
             }
 
             default:

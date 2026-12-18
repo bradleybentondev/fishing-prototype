@@ -3,7 +3,8 @@ using FishingGame.Core.Fish;
 namespace FishingGame.Core.World;
 
 /// <summary>A live event at a place, such as birds diving on bait fish. Ends at an in-game hour count.</summary>
-public sealed record SpotEvent(WorldEvent Kind, WaterType Water, float X, float Z, float Radius, double EndsAtHour, Rarity? ChumTier = null)
+public sealed record SpotEvent(WorldEvent Kind, WaterType Water, float X, float Z, float Radius, double EndsAtHour,
+    Rarity? ChumTier = null, ulong ByPlayer = 0)
 {
     public bool Covers(float x, float z) => (x - X) * (x - X) + (z - Z) * (z - Z) <= Radius * Radius;
 }
@@ -16,6 +17,13 @@ public sealed class WorldState(Random rng, double startHour = 8)
 {
     /// <summary>Real seconds per in-game hour: 30 makes a 12-minute day.</summary>
     public double SecondsPerHour { get; init; } = 30;
+
+    /// <summary>
+    /// A client's copy of the host's world: the clock runs locally between syncs, but weather and
+    /// spot events only change when the host says so.
+    /// </summary>
+    public bool IsMirror { get; init; }
+    private bool _mirrorAfterRain;
 
     /// <summary>Weather is re-rolled every this many in-game hours.</summary>
     public double WeatherHours { get; init; } = 2;
@@ -44,7 +52,7 @@ public sealed class WorldState(Random rng, double startHour = 8)
     public event Action<SpotEvent>? SpotEventStarted;
 
     /// <summary>Raining now, or rain ended within AfterRainHours. Rivers run murky and some fish feed.</summary>
-    public bool AfterRain => IsRainy(Weather) || _hoursSinceRain <= AfterRainHours;
+    public bool AfterRain => IsMirror ? _mirrorAfterRain : IsRainy(Weather) || _hoursSinceRain <= AfterRainHours;
 
     public void Tick(double dtSeconds)
     {
@@ -54,7 +62,7 @@ public sealed class WorldState(Random rng, double startHour = 8)
         if (!IsRainy(Weather)) _hoursSinceRain += hours;
 
         _hoursUntilWeather -= hours;
-        if (_hoursUntilWeather <= 0)
+        if (!IsMirror && _hoursUntilWeather <= 0)
         {
             _hoursUntilWeather += WeatherHours;
             SetWeather(RollWeather());
@@ -81,8 +89,28 @@ public sealed class WorldState(Random rng, double startHour = 8)
     }
 
     /// <summary>Chum thrown by a player: a slick of this tier at a point. Shared by everyone fishing there.</summary>
-    public SpotEvent ThrowChum(Rarity tier, WaterType water, float x, float z) =>
-        AddSpotEvent(new SpotEvent(WorldEvent.Chum, water, x, z, ChumRadius, TotalHours + ChumHours, tier));
+    public SpotEvent ThrowChum(Rarity tier, WaterType water, float x, float z, ulong byPlayer = 0) =>
+        AddSpotEvent(new SpotEvent(WorldEvent.Chum, water, x, z, ChumRadius, TotalHours + ChumHours, tier, byPlayer));
+
+    /// <summary>Mirror only: takes the host's clock, weather and debug overrides.</summary>
+    public void ApplySync(double totalHours, double timeOfDay, Weather weather, bool afterRain,
+        Season? season, Tide? tide, MoonPhase? moon)
+    {
+        TotalHours = totalHours;
+        TimeOfDayHours = timeOfDay;
+        _mirrorAfterRain = afterRain;
+        SeasonOverride = season;
+        TideOverride = tide;
+        MoonOverride = moon;
+        if (weather != Weather) { Weather = weather; WeatherChanged?.Invoke(weather); }
+        _spotEvents.RemoveAll(e => e.EndsAtHour <= TotalHours);
+    }
+
+    /// <summary>Mirror only: adds a spot event the host started.</summary>
+    public void ApplySpotEvent(SpotEvent e)
+    {
+        if (e.EndsAtHour > TotalHours) AddSpotEvent(e);
+    }
 
     /// <summary>Chum slick radius in meters and how long it lasts in in-game hours.</summary>
     public const float ChumRadius = 6;

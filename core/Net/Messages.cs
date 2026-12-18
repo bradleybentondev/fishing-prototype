@@ -17,6 +17,7 @@ public enum MessageType : byte
     JournalShareChunk = 12,
     NotePlay = 13,
     PropInteract = 14,
+    ChumThrow = 15,
 }
 
 /// <summary>A client intent. Clients ask; the host decides.</summary>
@@ -65,6 +66,10 @@ public sealed record JournalShareChunk(uint ShareId, ushort Index, ushort Total,
 
 public sealed record NotePlay(byte InstrumentId, byte Note, byte Velocity) : IClientMessage
 { public MessageType Type => MessageType.NotePlay; }
+
+/// <summary>Throws chum where a half-power cast would land, facing Yaw. Tier is Common, Uncommon or Rare.</summary>
+public sealed record ChumThrow(float Yaw, FishingGame.Core.Fish.Rarity Tier) : IClientMessage
+{ public MessageType Type => MessageType.ChumThrow; }
 
 /// <summary>Impulse magnitude is clamped to MaxPropImpulse on decode.</summary>
 public sealed record PropInteract(ushort PropId, float ImpulseX, float ImpulseY, float ImpulseZ) : IClientMessage
