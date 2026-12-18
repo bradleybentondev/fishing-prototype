@@ -1,0 +1,30 @@
+{
+  "formatVersion": 1,
+  "id": "lake_sturgeon",
+  "name": "Lake Sturgeon",
+  "rarity": "rare",
+  "baseWeight": 4,
+  "seasons": [
+    "spring"
+  ],
+  "waters": [
+    "river"
+  ],
+  "mainFactors": [
+    {
+      "kind": "spot",
+      "is": "deep",
+      "multiplier": 3.0
+    },
+    {
+      "kind": "bait",
+      "is": "worm|crayfish",
+      "multiplier": 3.0
+    }
+  ],
+  "sizeCm": {
+    "min": 90,
+    "max": 180
+  },
+  "sellValue": 55
+}

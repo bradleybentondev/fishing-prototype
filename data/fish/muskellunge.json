@@ -1,0 +1,35 @@
+{
+  "formatVersion": 1,
+  "id": "muskellunge",
+  "name": "Muskellunge",
+  "rarity": "rare",
+  "baseWeight": 4,
+  "seasons": [
+    "autumn"
+  ],
+  "waters": [
+    "lake"
+  ],
+  "mainFactors": [
+    {
+      "kind": "bait",
+      "is": "large_lure",
+      "multiplier": 3.0
+    },
+    {
+      "kind": "weather",
+      "is": "cloudy",
+      "multiplier": 3.0
+    },
+    {
+      "kind": "spot",
+      "is": "weeds",
+      "multiplier": 3.0
+    }
+  ],
+  "sizeCm": {
+    "min": 70,
+    "max": 140
+  },
+  "sellValue": 60
+}

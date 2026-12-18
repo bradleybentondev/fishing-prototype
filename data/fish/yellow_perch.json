@@ -2,17 +2,32 @@
   "formatVersion": 1,
   "id": "yellow_perch",
   "name": "Yellow Perch",
+  "rarity": "common",
   "baseWeight": 30,
-  "seasons": ["spring", "summer", "autumn", "winter"],
-  "timeWindows": [{ "from": 7, "to": 17 }],
-  "waters": ["lake"],
+  "seasons": [
+    "spring",
+    "summer",
+    "autumn",
+    "winter"
+  ],
+  "waters": [
+    "lake"
+  ],
   "mainFactors": [
-    { "kind": "bait", "is": "minnow", "multiplier": 3.0 },
-    { "kind": "weather", "is": "cloudy", "multiplier": 2.0 }
+    {
+      "kind": "bait",
+      "is": "minnow|worm",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "time",
+      "is": "day",
+      "multiplier": 2.5
+    }
   ],
-  "minorModifiers": [
-    { "kind": "weather", "is": "fog", "multiplier": 1.2 }
-  ],
-  "sizeCm": { "min": 12, "max": 30 },
-  "sellValue": 6
+  "sizeCm": {
+    "min": 12,
+    "max": 30
+  },
+  "sellValue": 5
 }

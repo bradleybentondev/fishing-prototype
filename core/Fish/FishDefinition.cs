@@ -10,14 +10,18 @@ public sealed record FishDefinition
     public required string Id { get; init; }
     public required string Name { get; init; }
 
+    public Rarity Rarity { get; init; } = Rarity.Common;
+
     /// <summary>Relative weight before any factor applies.</summary>
     public required double BaseWeight { get; init; }
 
     public required IReadOnlyList<Season> Seasons { get; init; }
-    public required IReadOnlyList<TimeWindow> TimeWindows { get; init; }
+
+    /// <summary>Hard time gates. Most fish bite all day and use a Time factor for their preferred hours instead.</summary>
+    public IReadOnlyList<TimeWindow> TimeWindows { get; init; } = [new TimeWindow(0, 24)];
     public required IReadOnlyList<WaterType> Waters { get; init; }
 
-    /// <summary>2 or 3 strong factors: the rules players investigate.</summary>
+    /// <summary>1 to 3 strong factors: the rules players investigate.</summary>
     public required IReadOnlyList<Factor> MainFactors { get; init; }
 
     /// <summary>Weak factors that move the odds slightly. May be empty.</summary>
@@ -36,16 +40,14 @@ public sealed record TimeWindow(double From, double To)
         From < To ? hour >= From && hour < To : hour >= From || hour < To;
 }
 
-/// <summary>"When Kind is Is, multiply the weight by Multiplier." Is holds an enum name, or a bait id.</summary>
+/// <summary>
+/// "When Kind is Is, multiply the weight by Multiplier." Is holds a snake_case value or a bait id,
+/// and may list alternatives with '|': "dawn|dusk" matches at dawn or at dusk.
+/// </summary>
 public sealed record Factor(FactorKind Kind, string Is, double Multiplier)
 {
-    public bool Matches(CastConditions c) => Kind switch
-    {
-        FactorKind.Weather => Enum.TryParse<Weather>(Is, true, out var w) && w == c.Weather,
-        FactorKind.Tide => Enum.TryParse<Tide>(Is, true, out var t) && t == c.Tide,
-        FactorKind.Bait => string.Equals(Is, c.BaitId, StringComparison.Ordinal),
-        _ => false,
-    };
+    public bool Matches(CastConditions c) =>
+        FactorValues.Alternatives(Is).Any(v => FactorValues.Holds(Kind, v, c));
 }
 
 public sealed record SizeRange(double Min, double Max);

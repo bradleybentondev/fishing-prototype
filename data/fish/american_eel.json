@@ -1,0 +1,36 @@
+{
+  "formatVersion": 1,
+  "id": "american_eel",
+  "name": "American Eel",
+  "rarity": "rare",
+  "baseWeight": 4,
+  "seasons": [
+    "summer",
+    "autumn"
+  ],
+  "waters": [
+    "river"
+  ],
+  "mainFactors": [
+    {
+      "kind": "time",
+      "is": "night",
+      "multiplier": 3.0
+    },
+    {
+      "kind": "weather",
+      "is": "rain|storm",
+      "multiplier": 3.0
+    },
+    {
+      "kind": "moon",
+      "is": "new",
+      "multiplier": 3.0
+    }
+  ],
+  "sizeCm": {
+    "min": 40,
+    "max": 100
+  },
+  "sellValue": 35
+}

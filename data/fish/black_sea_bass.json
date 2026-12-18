@@ -1,0 +1,30 @@
+{
+  "formatVersion": 1,
+  "id": "black_sea_bass",
+  "name": "Black Sea Bass",
+  "rarity": "common",
+  "baseWeight": 30,
+  "seasons": [
+    "summer"
+  ],
+  "waters": [
+    "coast"
+  ],
+  "mainFactors": [
+    {
+      "kind": "spot",
+      "is": "rocks",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "bait",
+      "is": "squid",
+      "multiplier": 2.5
+    }
+  ],
+  "sizeCm": {
+    "min": 20,
+    "max": 50
+  },
+  "sellValue": 6
+}

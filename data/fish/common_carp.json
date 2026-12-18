@@ -1,0 +1,37 @@
+{
+  "formatVersion": 1,
+  "id": "common_carp",
+  "name": "Common Carp",
+  "rarity": "uncommon",
+  "baseWeight": 12,
+  "seasons": [
+    "spring",
+    "summer",
+    "autumn"
+  ],
+  "waters": [
+    "pond"
+  ],
+  "mainFactors": [
+    {
+      "kind": "bait",
+      "is": "corn|bread",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "waterTemp",
+      "is": "warm",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "spot",
+      "is": "mud",
+      "multiplier": 2.5
+    }
+  ],
+  "sizeCm": {
+    "min": 30,
+    "max": 80
+  },
+  "sellValue": 10
+}

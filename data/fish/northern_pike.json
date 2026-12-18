@@ -1,0 +1,36 @@
+{
+  "formatVersion": 1,
+  "id": "northern_pike",
+  "name": "Northern Pike",
+  "rarity": "uncommon",
+  "baseWeight": 12,
+  "seasons": [
+    "spring",
+    "autumn"
+  ],
+  "waters": [
+    "lake"
+  ],
+  "mainFactors": [
+    {
+      "kind": "spot",
+      "is": "weeds",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "bait",
+      "is": "large_lure|minnow",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "waterTemp",
+      "is": "cool",
+      "multiplier": 2.5
+    }
+  ],
+  "sizeCm": {
+    "min": 50,
+    "max": 110
+  },
+  "sellValue": 18
+}

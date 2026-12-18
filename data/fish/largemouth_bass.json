@@ -1,0 +1,37 @@
+{
+  "formatVersion": 1,
+  "id": "largemouth_bass",
+  "name": "Largemouth Bass",
+  "rarity": "common",
+  "baseWeight": 30,
+  "seasons": [
+    "spring",
+    "summer",
+    "autumn"
+  ],
+  "waters": [
+    "lake"
+  ],
+  "mainFactors": [
+    {
+      "kind": "spot",
+      "is": "weeds",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "time",
+      "is": "dawn|dusk",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "weather",
+      "is": "cloudy",
+      "multiplier": 2.5
+    }
+  ],
+  "sizeCm": {
+    "min": 25,
+    "max": 60
+  },
+  "sellValue": 12
+}

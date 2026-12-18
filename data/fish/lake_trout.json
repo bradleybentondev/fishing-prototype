@@ -1,0 +1,36 @@
+{
+  "formatVersion": 1,
+  "id": "lake_trout",
+  "name": "Lake Trout",
+  "rarity": "rare",
+  "baseWeight": 4,
+  "seasons": [
+    "winter",
+    "spring"
+  ],
+  "waters": [
+    "lake"
+  ],
+  "mainFactors": [
+    {
+      "kind": "spot",
+      "is": "deep",
+      "multiplier": 3.0
+    },
+    {
+      "kind": "waterTemp",
+      "is": "cold",
+      "multiplier": 3.0
+    },
+    {
+      "kind": "bait",
+      "is": "minnow",
+      "multiplier": 3.0
+    }
+  ],
+  "sizeCm": {
+    "min": 40,
+    "max": 90
+  },
+  "sellValue": 30
+}

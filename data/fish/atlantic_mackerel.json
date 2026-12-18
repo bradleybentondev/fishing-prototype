@@ -1,0 +1,35 @@
+{
+  "formatVersion": 1,
+  "id": "atlantic_mackerel",
+  "name": "Atlantic Mackerel",
+  "rarity": "common",
+  "baseWeight": 30,
+  "seasons": [
+    "summer"
+  ],
+  "waters": [
+    "coast"
+  ],
+  "mainFactors": [
+    {
+      "kind": "time",
+      "is": "day",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "bait",
+      "is": "shiny_lure",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "tide",
+      "is": "rising",
+      "multiplier": 2.5
+    }
+  ],
+  "sizeCm": {
+    "min": 25,
+    "max": 45
+  },
+  "sellValue": 5
+}

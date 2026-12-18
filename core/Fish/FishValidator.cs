@@ -8,7 +8,7 @@ namespace FishingGame.Core.Fish;
 public static partial class FishValidator
 {
     public const int CurrentFormatVersion = 1;
-    public const int MinMainFactors = 2;
+    public const int MinMainFactors = 1;
     public const int MaxMainFactors = 3;
 
     /// <summary>A main factor must at least halve or multiply the odds by 1.5.</summary>
@@ -49,7 +49,7 @@ public static partial class FishValidator
         }
 
         if (f.MainFactors.Count is < MinMainFactors or > MaxMainFactors)
-            Err($"has {f.MainFactors.Count} main factors; it needs {MinMainFactors} or {MaxMainFactors}");
+            Err($"has {f.MainFactors.Count} main factors; it needs {MinMainFactors} to {MaxMainFactors}");
         foreach (var m in f.MainFactors)
         {
             CheckFactorValue(m, Err);
@@ -86,16 +86,14 @@ public static partial class FishValidator
         return errors;
     }
 
+    public static bool IsId(string? value) => IdPattern().IsMatch(value ?? "");
+
     private static void CheckFactorValue(Factor f, Action<string> err)
     {
-        bool ok = f.Kind switch
-        {
-            FactorKind.Weather => Enum.TryParse<Weather>(f.Is, true, out _) && !int.TryParse(f.Is, out _),
-            FactorKind.Tide => Enum.TryParse<Tide>(f.Is, true, out _) && !int.TryParse(f.Is, out _),
-            FactorKind.Bait => IdPattern().IsMatch(f.Is ?? ""),
-            _ => false,
-        };
-        if (!ok) err($"factor {Describe(f)} has an unknown value");
+        var parts = FactorValues.Alternatives(f.Is ?? "");
+        foreach (var bad in parts.Where(p => !FactorValues.IsValid(f.Kind, p)))
+            err($"factor {Describe(f)} has an unknown value '{bad}'");
+        if (parts.Distinct().Count() != parts.Length) err($"factor {Describe(f)} repeats a value");
     }
 
     private static string Describe(Factor f) => $"{f.Kind.ToString().ToLowerInvariant()}={f.Is}";

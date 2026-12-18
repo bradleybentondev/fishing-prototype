@@ -2,18 +2,34 @@
   "formatVersion": 1,
   "id": "rainbow_trout",
   "name": "Rainbow Trout",
-  "baseWeight": 20,
-  "seasons": ["spring", "autumn", "winter"],
-  "timeWindows": [{ "from": 5, "to": 11 }, { "from": 17, "to": 21 }],
-  "waters": ["river", "lake"],
+  "rarity": "common",
+  "baseWeight": 30,
+  "seasons": [
+    "spring"
+  ],
+  "waters": [
+    "river"
+  ],
   "mainFactors": [
-    { "kind": "weather", "is": "rain", "multiplier": 3.0 },
-    { "kind": "weather", "is": "clear", "multiplier": 0.5 },
-    { "kind": "bait", "is": "cricket", "multiplier": 2.0 }
+    {
+      "kind": "spot",
+      "is": "fast_water",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "bait",
+      "is": "fly|cricket",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "event",
+      "is": "after_rain",
+      "multiplier": 2.5
+    }
   ],
-  "minorModifiers": [
-    { "kind": "bait", "is": "worm", "multiplier": 1.1 }
-  ],
-  "sizeCm": { "min": 25, "max": 60 },
-  "sellValue": 12
+  "sizeCm": {
+    "min": 25,
+    "max": 60
+  },
+  "sellValue": 8
 }

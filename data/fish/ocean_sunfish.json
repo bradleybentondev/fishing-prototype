@@ -1,0 +1,30 @@
+{
+  "formatVersion": 1,
+  "id": "ocean_sunfish",
+  "name": "Ocean Sunfish",
+  "rarity": "rare",
+  "baseWeight": 4,
+  "seasons": [
+    "summer"
+  ],
+  "waters": [
+    "offshore"
+  ],
+  "mainFactors": [
+    {
+      "kind": "weather",
+      "is": "clear",
+      "multiplier": 3.0
+    },
+    {
+      "kind": "spot",
+      "is": "surface",
+      "multiplier": 3.0
+    }
+  ],
+  "sizeCm": {
+    "min": 100,
+    "max": 250
+  },
+  "sellValue": 70
+}
