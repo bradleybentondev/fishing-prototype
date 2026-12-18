@@ -30,6 +30,33 @@ public static class GameCalendar
         };
     }
 
+    /// <summary>Synodic month, and a known new moon (2000-01-06 18:14 UTC).</summary>
+    public const double LunarCycleDays = 29.530588853;
+    private static readonly DateTime KnownNewMoon = new(2000, 1, 6, 18, 14, 0, DateTimeKind.Utc);
+
+    /// <summary>New and full each last about a quarter of the cycle, centered on the true phase.</summary>
+    public static MoonPhase MoonAt(DateTime utc)
+    {
+        double age = ((ToUtc(utc) - KnownNewMoon).TotalDays % LunarCycleDays + LunarCycleDays) % LunarCycleDays;
+        double q = LunarCycleDays / 8;
+        if (age < q || age >= LunarCycleDays - q) return MoonPhase.New;
+        if (age < LunarCycleDays / 2 - q) return MoonPhase.Waxing;
+        if (age < LunarCycleDays / 2 + q) return MoonPhase.Full;
+        return MoonPhase.Waning;
+    }
+
+    public static DayPeriod PeriodAt(double hour)
+    {
+        hour = (hour % 24 + 24) % 24;
+        return hour switch
+        {
+            >= 5 and < 8 => DayPeriod.Dawn,
+            >= 8 and < 17 => DayPeriod.Day,
+            >= 17 and < 20 => DayPeriod.Dusk,
+            _ => DayPeriod.Night,
+        };
+    }
+
     private static DateTime ToUtc(DateTime t) =>
         t.Kind == DateTimeKind.Local ? t.ToUniversalTime() : DateTime.SpecifyKind(t, DateTimeKind.Utc);
 }

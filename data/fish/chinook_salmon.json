@@ -1,0 +1,35 @@
+{
+  "formatVersion": 1,
+  "id": "chinook_salmon",
+  "name": "Chinook Salmon",
+  "rarity": "rare",
+  "baseWeight": 4,
+  "seasons": [
+    "autumn"
+  ],
+  "waters": [
+    "river"
+  ],
+  "mainFactors": [
+    {
+      "kind": "spot",
+      "is": "river_mouth",
+      "multiplier": 3.0
+    },
+    {
+      "kind": "bait",
+      "is": "roe",
+      "multiplier": 3.0
+    },
+    {
+      "kind": "time",
+      "is": "dawn",
+      "multiplier": 3.0
+    }
+  ],
+  "sizeCm": {
+    "min": 60,
+    "max": 110
+  },
+  "sellValue": 40
+}

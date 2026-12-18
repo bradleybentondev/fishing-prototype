@@ -1,0 +1,36 @@
+{
+  "formatVersion": 1,
+  "id": "walleye",
+  "name": "Walleye",
+  "rarity": "uncommon",
+  "baseWeight": 12,
+  "seasons": [
+    "spring",
+    "autumn"
+  ],
+  "waters": [
+    "lake"
+  ],
+  "mainFactors": [
+    {
+      "kind": "time",
+      "is": "dusk|night",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "bait",
+      "is": "minnow",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "weather",
+      "is": "cloudy|fog|rain",
+      "multiplier": 2.5
+    }
+  ],
+  "sizeCm": {
+    "min": 30,
+    "max": 70
+  },
+  "sellValue": 16
+}

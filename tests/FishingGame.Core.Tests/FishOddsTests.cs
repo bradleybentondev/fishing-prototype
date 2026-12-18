@@ -26,7 +26,7 @@ public class FishOddsTests
     {
         var f = Fish("a", 10, new(FactorKind.Weather, "rain", 3), new(FactorKind.Bait, "worm", 2));
         Assert.Equal(0, FishOdds.WeightFor(f, SunnyLake with { Season = Season.Winter }));
-        Assert.Equal(0, FishOdds.WeightFor(f, SunnyLake with { Water = WaterType.Ocean }));
+        Assert.Equal(0, FishOdds.WeightFor(f, SunnyLake with { Water = WaterType.Coast }));
         Assert.Equal(0, FishOdds.WeightFor(f, SunnyLake with { TimeOfDayHours = 22 }));
     }
 

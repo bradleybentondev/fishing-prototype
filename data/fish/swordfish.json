@@ -1,0 +1,35 @@
+{
+  "formatVersion": 1,
+  "id": "swordfish",
+  "name": "Swordfish",
+  "rarity": "rare",
+  "baseWeight": 4,
+  "seasons": [
+    "summer"
+  ],
+  "waters": [
+    "offshore"
+  ],
+  "mainFactors": [
+    {
+      "kind": "time",
+      "is": "night",
+      "multiplier": 3.0
+    },
+    {
+      "kind": "bait",
+      "is": "squid",
+      "multiplier": 3.0
+    },
+    {
+      "kind": "spot",
+      "is": "deep",
+      "multiplier": 3.0
+    }
+  ],
+  "sizeCm": {
+    "min": 120,
+    "max": 300
+  },
+  "sellValue": 85
+}

@@ -1,0 +1,31 @@
+{
+  "formatVersion": 1,
+  "id": "atlantic_herring",
+  "name": "Atlantic Herring",
+  "rarity": "common",
+  "baseWeight": 30,
+  "seasons": [
+    "spring",
+    "autumn"
+  ],
+  "waters": [
+    "coast"
+  ],
+  "mainFactors": [
+    {
+      "kind": "bait",
+      "is": "small_lure",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "event",
+      "is": "school",
+      "multiplier": 2.5
+    }
+  ],
+  "sizeCm": {
+    "min": 18,
+    "max": 35
+  },
+  "sellValue": 3
+}

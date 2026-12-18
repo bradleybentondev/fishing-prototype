@@ -8,8 +8,9 @@ public static class SliceInput
     public const string Forward = "move_forward", Back = "move_back", Left = "move_left", Right = "move_right";
     public const string CamLeft = "cam_left", CamRight = "cam_right";
     public const string Fish = "fish", Cancel = "cancel";
+    public const string NextBait = "bait_next", PrevBait = "bait_prev";
     public const string DebugWeather = "debug_weather", DebugTime = "debug_time", DebugSeason = "debug_season", DebugTide = "debug_tide";
-    public static readonly string[] Baits = ["bait_1", "bait_2", "bait_3", "bait_4"];
+    public const string DebugMoon = "debug_moon", DebugEvent = "debug_event";
 
     public static void Register()
     {
@@ -23,14 +24,14 @@ public static class SliceInput
         Mouse(Fish, MouseButton.Left);
         Keys(Cancel, Key.Escape);
         Mouse(Cancel, MouseButton.Right);
-        Keys(Baits[0], Key.Key1);
-        Keys(Baits[1], Key.Key2);
-        Keys(Baits[2], Key.Key3);
-        Keys(Baits[3], Key.Key4);
+        Keys(NextBait, Key.R);
+        Keys(PrevBait, Key.F);
         Keys(DebugWeather, Key.F1);
         Keys(DebugTime, Key.F2);
         Keys(DebugSeason, Key.F3);
         Keys(DebugTide, Key.F4);
+        Keys(DebugMoon, Key.F5);
+        Keys(DebugEvent, Key.F6);
     }
 
     private static void Ensure(string action)

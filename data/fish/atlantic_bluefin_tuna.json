@@ -1,0 +1,36 @@
+{
+  "formatVersion": 1,
+  "id": "atlantic_bluefin_tuna",
+  "name": "Atlantic Bluefin Tuna",
+  "rarity": "rare",
+  "baseWeight": 4,
+  "seasons": [
+    "summer",
+    "autumn"
+  ],
+  "waters": [
+    "offshore"
+  ],
+  "mainFactors": [
+    {
+      "kind": "event",
+      "is": "birds_diving",
+      "multiplier": 3.0
+    },
+    {
+      "kind": "bait",
+      "is": "live_bait",
+      "multiplier": 3.0
+    },
+    {
+      "kind": "weather",
+      "is": "clear|cloudy",
+      "multiplier": 3.0
+    }
+  ],
+  "sizeCm": {
+    "min": 120,
+    "max": 250
+  },
+  "sellValue": 90
+}

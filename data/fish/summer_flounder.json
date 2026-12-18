@@ -1,0 +1,35 @@
+{
+  "formatVersion": 1,
+  "id": "summer_flounder",
+  "name": "Summer Flounder",
+  "rarity": "uncommon",
+  "baseWeight": 12,
+  "seasons": [
+    "summer"
+  ],
+  "waters": [
+    "coast"
+  ],
+  "mainFactors": [
+    {
+      "kind": "spot",
+      "is": "sand",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "tide",
+      "is": "rising|falling",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "bait",
+      "is": "minnow|squid",
+      "multiplier": 2.5
+    }
+  ],
+  "sizeCm": {
+    "min": 35,
+    "max": 70
+  },
+  "sellValue": 16
+}

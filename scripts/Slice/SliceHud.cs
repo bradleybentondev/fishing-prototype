@@ -32,7 +32,7 @@ public partial class SliceHud : CanvasLayer
         _message.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.CenterTop);
         _message.HorizontalAlignment = HorizontalAlignment.Center;
         _message.GrowHorizontal = Control.GrowDirection.Both;
-        _message.OffsetTop = 90;
+        _message.OffsetTop = 150;
 
         _help = MakeLabel(15, Vector2.Zero);
         _help.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.BottomLeft);
@@ -42,7 +42,7 @@ public partial class SliceHud : CanvasLayer
         _help.Modulate = new Color(1, 1, 1, 0.75f);
         _help.Text = "WASD move   Q/E camera   Hold Space or left mouse to cast, release to throw\n"
                    + "Press when you see ! to hook   Hold to reel, let go when it tugs   Esc or right mouse: reel in\n"
-                   + "1-4 bait   Debug: F1 weather  F2 +1 hour  F3 season  F4 tide";
+                   + "R/F next/previous bait   Debug: F1 weather  F2 +1 hour  F3 season  F4 tide  F5 moon  F6 spot event ahead";
 
         var bottom = new VBoxContainer();
         AddChild(bottom);

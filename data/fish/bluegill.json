@@ -2,17 +2,35 @@
   "formatVersion": 1,
   "id": "bluegill",
   "name": "Bluegill",
-  "baseWeight": 40,
-  "seasons": ["spring", "summer", "autumn"],
-  "timeWindows": [{ "from": 6, "to": 20 }],
-  "waters": ["pond", "lake"],
+  "rarity": "common",
+  "baseWeight": 30,
+  "seasons": [
+    "spring",
+    "summer"
+  ],
+  "waters": [
+    "pond"
+  ],
   "mainFactors": [
-    { "kind": "weather", "is": "clear", "multiplier": 2.0 },
-    { "kind": "bait", "is": "worm", "multiplier": 2.5 }
+    {
+      "kind": "bait",
+      "is": "worm|cricket",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "spot",
+      "is": "weeds",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "time",
+      "is": "day",
+      "multiplier": 2.5
+    }
   ],
-  "minorModifiers": [
-    { "kind": "weather", "is": "cloudy", "multiplier": 0.9 }
-  ],
-  "sizeCm": { "min": 10, "max": 25 },
-  "sellValue": 4
+  "sizeCm": {
+    "min": 10,
+    "max": 25
+  },
+  "sellValue": 3
 }

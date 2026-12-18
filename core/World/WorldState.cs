@@ -2,9 +2,15 @@ using FishingGame.Core.Fish;
 
 namespace FishingGame.Core.World;
 
+/// <summary>A live event at a place, such as birds diving on bait fish. Ends at an in-game hour count.</summary>
+public sealed record SpotEvent(WorldEvent Kind, WaterType Water, float X, float Z, float Radius, double EndsAtHour)
+{
+    public bool Covers(float x, float z) => (x - X) * (x - X) + (z - Z) * (z - Z) <= Radius * Radius;
+}
+
 /// <summary>
-/// In-game clock and weather. Season and tide come from real UTC time (GameCalendar); this is the part
-/// that moves within a session. The host will own one of these per lobby.
+/// In-game clock, weather, rain memory and spot events. Season, tide and moon come from real UTC time
+/// (GameCalendar); this is the part that moves within a session. The host will own one of these per lobby.
 /// </summary>
 public sealed class WorldState(Random rng, double startHour = 8)
 {
@@ -14,43 +20,81 @@ public sealed class WorldState(Random rng, double startHour = 8)
     /// <summary>Weather is re-rolled every this many in-game hours.</summary>
     public double WeatherHours { get; init; } = 2;
 
+    /// <summary>"After rain" lasts this many in-game hours once rain or a storm ends.</summary>
+    public double AfterRainHours { get; init; } = 3;
+
     private double _hoursUntilWeather = 2;
+    private double _hoursSinceRain = double.PositiveInfinity;
+    private readonly List<SpotEvent> _spotEvents = [];
 
     public double TimeOfDayHours { get; private set; } = startHour;
+
+    /// <summary>In-game hours since the session started; never wraps. Spot events end on this clock.</summary>
+    public double TotalHours { get; private set; }
+
     public Weather Weather { get; private set; } = Weather.Clear;
+    public IReadOnlyList<SpotEvent> SpotEvents => _spotEvents;
 
     /// <summary>Debug overrides for testing; null uses the real calendar.</summary>
     public Season? SeasonOverride { get; set; }
     public Tide? TideOverride { get; set; }
+    public MoonPhase? MoonOverride { get; set; }
 
     public event Action<Weather>? WeatherChanged;
+    public event Action<SpotEvent>? SpotEventStarted;
+
+    /// <summary>Raining now, or rain ended within AfterRainHours. Rivers run murky and some fish feed.</summary>
+    public bool AfterRain => IsRainy(Weather) || _hoursSinceRain <= AfterRainHours;
 
     public void Tick(double dtSeconds)
     {
         double hours = dtSeconds / SecondsPerHour;
         TimeOfDayHours = (TimeOfDayHours + hours) % 24;
+        TotalHours += hours;
+        if (!IsRainy(Weather)) _hoursSinceRain += hours;
+
         _hoursUntilWeather -= hours;
         if (_hoursUntilWeather <= 0)
         {
             _hoursUntilWeather += WeatherHours;
             SetWeather(RollWeather());
         }
+        _spotEvents.RemoveAll(e => e.EndsAtHour <= TotalHours);
     }
 
     public void SetWeather(Weather weather)
     {
         if (weather == Weather) return;
+        if (IsRainy(Weather) && !IsRainy(weather)) _hoursSinceRain = 0;
         Weather = weather;
         WeatherChanged?.Invoke(weather);
+    }
+
+    public SpotEvent StartSpotEvent(WorldEvent kind, WaterType water, float x, float z, float radius, double durationHours)
+    {
+        var e = new SpotEvent(kind, water, x, z, radius, TotalHours + durationHours);
+        _spotEvents.Add(e);
+        SpotEventStarted?.Invoke(e);
+        return e;
     }
 
     public void AdvanceHours(double hours) => TimeOfDayHours = ((TimeOfDayHours + hours) % 24 + 24) % 24;
 
     public Season SeasonAt(DateTime utc) => SeasonOverride ?? GameCalendar.SeasonAt(utc);
     public Tide TideAt(DateTime utc) => TideOverride ?? GameCalendar.TideAt(utc);
+    public MoonPhase MoonAt(DateTime utc) => MoonOverride ?? GameCalendar.MoonAt(utc);
 
-    public CastConditions ConditionsAt(DateTime utc, WaterType water, string baitId) =>
-        new(SeasonAt(utc), TideAt(utc), TimeOfDayHours, Weather, water, baitId);
+    /// <summary>Everything a cast landing at (x, z) in this water, on these spots, with this bait would see.</summary>
+    public CastConditions ConditionsAt(DateTime utc, WaterType water, string baitId,
+        IReadOnlySet<SpotFeature>? spots = null, float x = 0, float z = 0)
+    {
+        var events = new HashSet<WorldEvent>();
+        if (AfterRain) events.Add(WorldEvent.AfterRain);
+        foreach (var e in _spotEvents) if (e.Water == water && e.Covers(x, z)) events.Add(e.Kind);
+        return new(SeasonAt(utc), TideAt(utc), TimeOfDayHours, Weather, water, baitId, spots, events, MoonAt(utc));
+    }
+
+    private static bool IsRainy(Weather w) => w is Weather.Rain or Weather.Storm;
 
     /// <summary>Clear 40%, cloudy 25%, rain 18%, fog 10%, storm 7%.</summary>
     private Weather RollWeather()

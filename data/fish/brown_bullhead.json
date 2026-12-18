@@ -1,0 +1,35 @@
+{
+  "formatVersion": 1,
+  "id": "brown_bullhead",
+  "name": "Brown Bullhead",
+  "rarity": "uncommon",
+  "baseWeight": 12,
+  "seasons": [
+    "summer"
+  ],
+  "waters": [
+    "pond"
+  ],
+  "mainFactors": [
+    {
+      "kind": "time",
+      "is": "night",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "bait",
+      "is": "stink_bait",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "spot",
+      "is": "mud",
+      "multiplier": 2.5
+    }
+  ],
+  "sizeCm": {
+    "min": 20,
+    "max": 40
+  },
+  "sellValue": 6
+}

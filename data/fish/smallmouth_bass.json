@@ -1,0 +1,30 @@
+{
+  "formatVersion": 1,
+  "id": "smallmouth_bass",
+  "name": "Smallmouth Bass",
+  "rarity": "uncommon",
+  "baseWeight": 12,
+  "seasons": [
+    "summer"
+  ],
+  "waters": [
+    "lake"
+  ],
+  "mainFactors": [
+    {
+      "kind": "spot",
+      "is": "rocks",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "bait",
+      "is": "crayfish",
+      "multiplier": 2.5
+    }
+  ],
+  "sizeCm": {
+    "min": 20,
+    "max": 50
+  },
+  "sellValue": 14
+}

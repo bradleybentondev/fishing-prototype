@@ -1,0 +1,28 @@
+{
+  "formatVersion": 1,
+  "id": "goldfish",
+  "name": "Goldfish",
+  "rarity": "common",
+  "baseWeight": 30,
+  "seasons": [
+    "spring",
+    "summer",
+    "autumn",
+    "winter"
+  ],
+  "waters": [
+    "pond"
+  ],
+  "mainFactors": [
+    {
+      "kind": "bait",
+      "is": "bread",
+      "multiplier": 2.5
+    }
+  ],
+  "sizeCm": {
+    "min": 8,
+    "max": 25
+  },
+  "sellValue": 2
+}

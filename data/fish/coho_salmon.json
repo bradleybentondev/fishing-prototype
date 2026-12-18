@@ -1,0 +1,35 @@
+{
+  "formatVersion": 1,
+  "id": "coho_salmon",
+  "name": "Coho Salmon",
+  "rarity": "uncommon",
+  "baseWeight": 12,
+  "seasons": [
+    "autumn"
+  ],
+  "waters": [
+    "river"
+  ],
+  "mainFactors": [
+    {
+      "kind": "event",
+      "is": "after_rain",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "bait",
+      "is": "shiny_lure",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "spot",
+      "is": "river_mouth",
+      "multiplier": 2.5
+    }
+  ],
+  "sizeCm": {
+    "min": 45,
+    "max": 75
+  },
+  "sellValue": 18
+}

@@ -1,0 +1,31 @@
+{
+  "formatVersion": 1,
+  "id": "brook_trout",
+  "name": "Brook Trout",
+  "rarity": "uncommon",
+  "baseWeight": 12,
+  "seasons": [
+    "spring",
+    "autumn"
+  ],
+  "waters": [
+    "river"
+  ],
+  "mainFactors": [
+    {
+      "kind": "waterTemp",
+      "is": "cold",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "bait",
+      "is": "fly|cricket",
+      "multiplier": 2.5
+    }
+  ],
+  "sizeCm": {
+    "min": 15,
+    "max": 40
+  },
+  "sellValue": 14
+}

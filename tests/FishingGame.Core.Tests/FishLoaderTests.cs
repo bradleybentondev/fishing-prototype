@@ -45,11 +45,37 @@ public class FishLoaderTests
         Assert.False(FishLoader.Load(new string(' ', FishLoader.MaxFileBytes + 1) + Valid, "t").Ok);
 
     [Fact]
-    public void One_main_factor_is_rejected()
+    public void No_main_factors_is_rejected()
     {
-        var json = Valid.Replace(",\n    { \"kind\": \"bait\", \"is\": \"worm\", \"multiplier\": 2 }", "");
+        var json = System.Text.RegularExpressions.Regex.Replace(Valid, @"""mainFactors"": \[.*?\],", "\"mainFactors\": [],",
+            System.Text.RegularExpressions.RegexOptions.Singleline);
         var result = FishLoader.Load(json, "t");
         Assert.Contains(result.Errors, e => e.Contains("main factors"));
+    }
+
+    [Fact]
+    public void Four_main_factors_is_rejected()
+    {
+        var json = Valid.Replace("{ \"kind\": \"bait\", \"is\": \"worm\", \"multiplier\": 2 }",
+            "{ \"kind\": \"bait\", \"is\": \"worm\", \"multiplier\": 2 }, { \"kind\": \"time\", \"is\": \"dawn\", \"multiplier\": 2 }, { \"kind\": \"spot\", \"is\": \"weeds\", \"multiplier\": 2 }");
+        Assert.Contains(FishLoader.Load(json, "t").Errors, e => e.Contains("main factors"));
+    }
+
+    [Theory]
+    [InlineData("time", "dawn|dusk", true)]
+    [InlineData("spot", "fast_water", true)]
+    [InlineData("event", "after_rain", true)]
+    [InlineData("moon", "new", true)]
+    [InlineData("waterTemp", "cold", true)]
+    [InlineData("time", "midnight", false)]
+    [InlineData("spot", "FastWater", false)]
+    [InlineData("spot", "weeds|weeds", false)]
+    [InlineData("weather", "rain|", false)]
+    public void Factor_values_are_checked(string kind, string value, bool ok)
+    {
+        var json = Valid.Replace("{ \"kind\": \"bait\", \"is\": \"worm\", \"multiplier\": 2 }",
+            $"{{ \"kind\": \"{kind}\", \"is\": \"{value}\", \"multiplier\": 2 }}");
+        Assert.Equal(ok, FishLoader.Load(json, "t").Ok);
     }
 
     [Fact]

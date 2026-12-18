@@ -1,0 +1,35 @@
+{
+  "formatVersion": 1,
+  "id": "atlantic_cod",
+  "name": "Atlantic Cod",
+  "rarity": "uncommon",
+  "baseWeight": 12,
+  "seasons": [
+    "winter"
+  ],
+  "waters": [
+    "coast"
+  ],
+  "mainFactors": [
+    {
+      "kind": "waterTemp",
+      "is": "cold",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "bait",
+      "is": "clam",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "spot",
+      "is": "deep",
+      "multiplier": 2.5
+    }
+  ],
+  "sizeCm": {
+    "min": 40,
+    "max": 100
+  },
+  "sellValue": 18
+}

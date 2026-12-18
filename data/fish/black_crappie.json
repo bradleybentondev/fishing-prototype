@@ -1,0 +1,36 @@
+{
+  "formatVersion": 1,
+  "id": "black_crappie",
+  "name": "Black Crappie",
+  "rarity": "uncommon",
+  "baseWeight": 12,
+  "seasons": [
+    "spring",
+    "winter"
+  ],
+  "waters": [
+    "pond"
+  ],
+  "mainFactors": [
+    {
+      "kind": "bait",
+      "is": "minnow",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "time",
+      "is": "dawn|dusk",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "spot",
+      "is": "cover",
+      "multiplier": 2.5
+    }
+  ],
+  "sizeCm": {
+    "min": 15,
+    "max": 35
+  },
+  "sellValue": 7
+}

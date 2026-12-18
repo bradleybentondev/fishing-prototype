@@ -1,0 +1,36 @@
+{
+  "formatVersion": 1,
+  "id": "pumpkinseed",
+  "name": "Pumpkinseed",
+  "rarity": "common",
+  "baseWeight": 30,
+  "seasons": [
+    "spring",
+    "summer"
+  ],
+  "waters": [
+    "pond"
+  ],
+  "mainFactors": [
+    {
+      "kind": "bait",
+      "is": "worm",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "weather",
+      "is": "clear",
+      "multiplier": 2.5
+    },
+    {
+      "kind": "spot",
+      "is": "shallow",
+      "multiplier": 2.5
+    }
+  ],
+  "sizeCm": {
+    "min": 8,
+    "max": 20
+  },
+  "sellValue": 3
+}
