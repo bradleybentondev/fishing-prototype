@@ -120,6 +120,7 @@ public sealed partial class GameHost
     {
         _members.Remove(id);
         _gate.RemoveMember(id);
+        _reserved.Remove(id);
         ForgetVotes(id);
         if (_players.Remove(id)) Broadcast(new PlayerLeft(id), Delivery.Reliable);
     }
@@ -137,6 +138,7 @@ public sealed partial class GameHost
         }
 
         World.Tick(dt);
+        ExpireReservations();
         if (RandomSpotEvents) RollSpotEvents();
 
         foreach (var p in _players.Values)
@@ -256,7 +258,8 @@ public sealed partial class GameHost
             return;
         }
 
-        int seat = FreeSeat(id);
+        int seat = ReservedSeatFor(id);
+        if (seat < 0) seat = FreeSeat(id);
         if (seat < 0)
         {
             Log?.Invoke($"Rejected {id}: lake is full");
@@ -268,6 +271,8 @@ public sealed partial class GameHost
         var tuning = id == LocalPlayerId ? _tuning : _tuning with { BiteWindowSeconds = _tuning.BiteWindowSeconds + BiteSlackSeconds };
         var player = new Player(id, new FishingSession(_roster, tuning, _rng)) { LastMoveAt = _now, Seat = seat };
         if (Bank != null) { player.X = LakeBank.StartX(seat); player.Z = LakeBank.Z; }
+        ApplyReservedPosition(player);
+        _reserved.Remove(id);
         player.Nonce = hello.ClientNonce;
         player.SessionId = NewSessionId(0);
         _gate.MarkGreeted(id, player.SessionId);
@@ -300,7 +305,9 @@ public sealed partial class GameHost
         seats = Math.Min(seats, ProtocolLimits.MaxPlayers);
         ulong taken = 0;
         foreach (var p in _players.Values) taken |= 1UL << p.Seat;
-        bool holdForHost = LocalPlayerId is { } local && local != id && !_players.ContainsKey(local);
+        foreach (var (reservedId, r) in _reserved) if (reservedId != id && r.Seat >= 0) taken |= 1UL << r.Seat;
+        bool holdForHost = LocalPlayerId is { } local && local != id && !_players.ContainsKey(local)
+            && !_reserved.ContainsKey(local);
         for (int seat = holdForHost ? 1 : 0; seat < seats; seat++)
             if ((taken & (1UL << seat)) == 0) return seat;
         return -1;

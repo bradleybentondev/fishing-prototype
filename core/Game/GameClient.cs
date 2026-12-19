@@ -43,6 +43,8 @@ public sealed class GameClient
     private double _nextReelSend;
     private double _lastMoveSend = double.NegativeInfinity;
     private (float X, float Y, float Z, float Yaw)? _pendingMove;
+    // Where this player last put themselves (or the host put them back), for a handoff snapshot.
+    private (float X, float Y, float Z, float Yaw)? _ownPosition;
     private ulong[]? _playerIds;
     private bool _removed;
 
@@ -129,11 +131,49 @@ public sealed class GameClient
     public event Action<Rarity>? OwnChumThrown;
     public event Action<ulong>? PlayerLeft;
 
-    /// <summary>After a host handoff, the new host's id.</summary>
+    /// <summary>
+    /// Host handoff: the lobby has a new owner. From this call on, every packet from the old host is ignored, and
+    /// everything this client held for that host is dropped: the session, the join nonce, line sequence numbers,
+    /// cast ids and the other players' lines. This client's own line, if one was out, is cancelled once with an
+    /// OwnNews(Cancelled); the new host starts every line Idle and never repeats it. Catches already recorded stay
+    /// recorded (progression is local). The roster is rebuilt from the new host's snapshot, so call TakeSnapshot
+    /// first if this client is the one becoming host. The client is not welcomed again until the new host answers
+    /// the Hello that Connect sends.
+    /// </summary>
     public void SetHost(ulong hostId)
     {
+        if (hostId == HostId) return;
+        bool hadLine = Line.State != FishingState.Idle;
         HostId = hostId;
         _lastSeq.Clear(); // a new host counts from the start
+        _others.Clear();
+        _pendingMove = null;
+        _reeling = false;
+        SilenceSeconds = 0;
+        RejectedReason = null;
+        NewJoin(); // fresh nonce, no session, line Idle, roster rebuilt as the new host greets everyone
+        if (hadLine) OwnNews?.Invoke(new FishingEvent(FishingEventKind.Cancelled));
+    }
+
+    /// <summary>
+    /// Everything this client has mirrored that a new host needs: the world, and every known player with the lane they
+    /// stand in. Pass the lake's bank so other players' seats can be read from their positions (the host sends seats
+    /// only to their owner). Take it before SetHost, which empties the roster.
+    /// </summary>
+    public HostSnapshot TakeSnapshot(LakeBank? bank = null)
+    {
+        var players = new List<PlayerSnapshot>(_others.Count + 1);
+        if (Welcomed)
+        {
+            var (x, y, z, yaw) = _ownPosition ?? (bank != null
+                ? (LakeBank.StartX(Seat), 0f, LakeBank.Z, 0f)
+                : (WorldMap.SpawnX, 0f, WorldMap.SpawnZ, 0f));
+            players.Add(new PlayerSnapshot(Id, x, y, z, yaw, Seat));
+        }
+        foreach (var o in _others.Values.OrderBy(o => o.Id))
+            players.Add(new PlayerSnapshot(o.Id, o.X, o.Y, o.Z, o.Yaw, bank?.SeatAt(o.X) ?? -1));
+        return new HostSnapshot(World.TotalHours, World.TimeOfDayHours, World.Weather, World.AfterRain,
+            World.SeasonOverride, World.TideOverride, World.MoonOverride, [.. World.SpotEvents], players);
     }
 
     /// <summary>Sends Hello. Calling it again retries the same join attempt (same nonce); the host answers a retry idempotently.</summary>
@@ -162,7 +202,7 @@ public sealed class GameClient
     }
 
     /// <summary>Queues a position; it goes out at most MoveSendHz times a second, always the latest.</summary>
-    public void Move(float x, float y, float z, float yaw) => _pendingMove = (x, y, z, yaw);
+    public void Move(float x, float y, float z, float yaw) => _pendingMove = _ownPosition = (x, y, z, yaw);
 
     public void Cast(float yaw, double power, string baitId)
     {
@@ -265,8 +305,9 @@ public sealed class GameClient
                 World.ApplySync(m.TotalHours, m.TimeOfDay, m.Weather, m.AfterRain, m.SeasonOverride, m.TideOverride, m.MoonOverride);
                 break;
             case SpotEventStarted m:
-                World.ApplySpotEvent(new SpotEvent(m.Kind, m.Water, m.X, m.Z, m.Radius, m.EndsAtHour, m.ChumTier, m.ByPlayer));
-                if (m.Kind == WorldEvent.Chum && m.ByPlayer == Id && m.ChumTier is { } tier) OwnChumThrown?.Invoke(tier);
+                // A repeat of an event this client already has (a new host replays them) is not a new throw.
+                bool added = World.ApplySpotEvent(new SpotEvent(m.Kind, m.Water, m.X, m.Z, m.Radius, m.EndsAtHour, m.ChumTier, m.ByPlayer));
+                if (added && m.Kind == WorldEvent.Chum && m.ByPlayer == Id && m.ChumTier is { } tier) OwnChumThrown?.Invoke(tier);
                 break;
             case PlayerMoved m:
                 if (m.PlayerId == Id) break;
@@ -303,7 +344,10 @@ public sealed class GameClient
                 else OtherNews?.Invoke(m.PlayerId, e);
                 break;
             case ActionRejected m: Refused?.Invoke(m); break;
-            case PlayerCorrection m: Corrected?.Invoke(m.X, m.Y, m.Z); break;
+            case PlayerCorrection m:
+                _ownPosition = (m.X, m.Y, m.Z, _ownPosition?.Yaw ?? 0);
+                Corrected?.Invoke(m.X, m.Y, m.Z);
+                break;
         }
     }
 

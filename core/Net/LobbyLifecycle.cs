@@ -37,6 +37,13 @@ public sealed class LobbyLifecycle : IDisposable
     public ulong OwnerId { get; private set; }
     public bool Hosting { get; private set; }
 
+    /// <summary>
+    /// Off by default: when the owner leaves a lobby this player joined, the lobby ends (HostLeft). On: if the platform
+    /// has handed the lobby to another member, this player stays, OwnerChanged is raised, and the game hands the
+    /// session over (LakeSession.HandOff). HostLeft is then only for a lobby that is gone or has no owner.
+    /// </summary>
+    public bool MigrateHost { get; set; }
+
     /// <summary>Public rooms are closed until the safety review (#15); tests and a later release can open them.</summary>
     public bool PublicRoomsEnabled { get; set; } = LobbyDiscovery.PublicRoomsEnabled;
 
@@ -69,6 +76,13 @@ public sealed class LobbyLifecycle : IDisposable
 
     /// <summary>The owner left a lobby this player had joined. The lobby is already cleaned up.</summary>
     public event Action<string>? HostLeft;
+
+    /// <summary>
+    /// With MigrateHost on: the lobby has a new owner and this player stays in it. The ID is the new owner, which may be
+    /// the local player (Hosting is then already true and the listing metadata is already rewritten). The old owner's
+    /// MemberLeft, if they left, was raised just before.
+    /// </summary>
+    public event Action<ulong>? OwnerChanged;
 
     /// <summary>Create, join or membership failed. The lobby is already cleaned up and a retry is allowed.</summary>
     public event Action<string>? Failed;
@@ -333,11 +347,38 @@ public sealed class LobbyLifecycle : IDisposable
         if (Hosting) return;
         var owner = _platform.OwnerOf(lobby);
         if (owner == _ownerAtEntry && owner != 0 && Contains(current, owner)) return;
+        if (MigrateHost && owner != 0 && Contains(current, owner))
+        {
+            Migrate(owner);
+            return;
+        }
         _platform.LeaveLobby(lobby);
         Clear();
         Reason = "Host left";
         SetState(LobbyState.Idle);
         HostLeft?.Invoke("Host left");
+    }
+
+    /// <summary>
+    /// The platform gave the lobby to another member. If that is this player, only the owner can write metadata, so the
+    /// room's size and occupancy are read back and written again, and the listing settings are adopted from what the
+    /// old owner wrote. Everything else the old owner set stays on the lobby.
+    /// </summary>
+    private void Migrate(ulong owner)
+    {
+        OwnerId = _ownerAtEntry = owner;
+        if (owner == _platform.LocalId)
+        {
+            Hosting = true;
+            _maxMembers = _platform.MemberLimitOf(LobbyId);
+            if (_maxMembers <= 0 && LobbyListing.TryParseOccupancy(_platform.GetData(LobbyId, LobbyMetadata.Occupancy), out _, out var max))
+                _maxMembers = max;
+            Visibility = LobbyDiscovery.ParseVisibility(_platform.GetData(LobbyId, LobbyMetadata.Visibility));
+            NoSpoilers = _platform.GetData(LobbyId, LobbyMetadata.NoSpoilers) == "1";
+            _occupancy = null;
+            PublishOccupancy();
+        }
+        OwnerChanged?.Invoke(owner);
     }
 
     /// <summary>Writes everything a browser reads about this lobby. The owner does this once, when the lobby exists.</summary>
