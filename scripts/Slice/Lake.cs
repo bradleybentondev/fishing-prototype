@@ -31,6 +31,7 @@ public partial class Lake : Node3D
     private readonly string[] players = ["Host", "Guest"];
     private double clock, charge, landedAt;
     private bool charging, previous, offline;
+    private bool smokeHostFirm, smokeGuestFirm;
     private int bait;
     private int Seat => session?.Hosting == true ? 0 : 1;
 
@@ -65,14 +66,17 @@ public partial class Lake : Node3D
             chat.Clear();
             chat.ReleaseFocus();
         };
-        offline = OS.GetCmdlineUserArgs().Contains("--lake-smoke");
+        var args = OS.GetCmdlineUserArgs();
+        bool choiceOnly = args.Contains("--lake-smoke-choice");
+        offline = choiceOnly || args.Contains("--lake-smoke");
         if (offline)
         {
+            var fish = choiceOnly ? ChoiceSmokeRoster() : FishDatabase.LoadAll();
             var hub = new LoopbackHub();
-            StartSession(hub.Connect(1), 1);
+            StartSession(hub.Connect(1), 1, fish);
             if (session == null) { GetTree().Quit(1); return; }
             session.SetGuest(2);
-            smokeGuest = new LakeSession(hub.Connect(2), 1, FishDatabase.LoadAll(), new Random(2));
+            smokeGuest = new LakeSession(hub.Connect(2), 1, fish, new Random(2));
             return;
         }
         if (!SteamBootstrap.Start(out var error)) { status.Text = error; return; }
@@ -123,9 +127,9 @@ public partial class Lake : Node3D
         if (busy) status.Text = "Connecting…";
     }
 
-    private void StartSession(ITransport transport, ulong ownerId)
+    private void StartSession(ITransport transport, ulong ownerId, IReadOnlyList<FishDefinition>? roster = null)
     {
-        var fish = FishDatabase.LoadAll();
+        var fish = roster ?? FishDatabase.LoadAll();
         if (fish.Count == 0) { Leave("Missing fish data"); return; }
         if (net != null) net.Channel = (int)(lobby.m_SteamID & 0x7fffffff);
         session = new LakeSession(transport, ownerId, fish, offline ? new Random(31) : new Random(),
@@ -228,8 +232,8 @@ public partial class Lake : Node3D
         DrawRod(1 - Seat, (other?.X ?? LakeBank.Center) - LakeBank.Center, other?.Line);
         if (smokeGuest != null)
         {
-            SmokeInput(c);
-            SmokeInput(smokeGuest.Client);
+            SmokeInput(c, ref smokeHostFirm);
+            SmokeInput(smokeGuest.Client, ref smokeGuestFirm);
             if (catches[0] > 0 && catches[1] > 0 && other != null && signals[0] != null && signals[1] != null)
             {
                 GD.Print("LAKE: PASS, both seats caught fish through GameHost");
@@ -240,12 +244,40 @@ public partial class Lake : Node3D
         else Controls(session, Math.Min(.1, delta));
     }
 
-    private static void SmokeInput(GameClient c)
+    private static IReadOnlyList<FishDefinition> ChoiceSmokeRoster() =>
+    [
+        new FishDefinition
+        {
+            FormatVersion = 1,
+            Id = "smoke_perch",
+            Name = "Smoke Perch",
+            BaseWeight = 30,
+            Seasons = Enum.GetValues<Season>(),
+            Waters = [WaterType.Lake],
+            MainFactors = [new(FactorKind.Bait, "worm", 2.5)],
+            SizeCm = new(12, 30),
+            SellValue = 5,
+            Profile = new() { Tug = TugClass.Strong, Hookset = HookChoice.Firm, Tension = false }
+        }
+    ];
+
+    private static void SmokeInput(GameClient c, ref bool firmOnHeavy)
     {
         if (!c.Welcomed) return;
         var line = c.Line;
         if (line.State == FishingState.Idle) c.Cast(0, .5, "worm");
-        if (line.State == FishingState.Biting) c.Hook();
+        if (line.State == FishingState.Biting && c.CurrentBite is { } bite)
+        {
+            var choice = !bite.RequiresChoice ? HookChoice.Timed : bite.Tug switch
+            {
+                "Strong" => HookChoice.Firm,
+                "Heavy" when firmOnHeavy => HookChoice.Firm,
+                _ => HookChoice.Gentle
+            };
+            // Heavy does not reveal the authored choice. Alternate on each attempt.
+            if (bite is { RequiresChoice: true, Tug: "Heavy" }) firmOnHeavy = !firmOnHeavy;
+            c.Hook(choice);
+        }
         c.SetReeling(line.State == FishingState.Reeling && !line.Thrashing && !line.WindingUp && line.Tension < .7);
     }
 
