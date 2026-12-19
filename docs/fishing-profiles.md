@@ -48,3 +48,9 @@ For example, changing only choiceSeconds to 1.8 gives the host 1.8 seconds and g
 - Dev B owns profile validation, FishingSession transitions, the response controls and fixtures in #19. Coordinate species data and timing with #5, hookset feedback with #24 and tension tuning with #25.
 - Dev A owns session identity and wire coordination in #4. Use the shared binary codecs. Protocol 3 preserves the session and cast IDs and appends one choice byte to HookSet (0 timed, 1 Gentle, 2 Firm) and one flags byte to BiteSignal (bit 0 choice required, bit 1 tension enabled). AutoReeling is appended to FishingState. The host verifies the choice against its pending fish. The accepted answer stays out of BiteSignal. Both PCs need matching builds and profiles.
 - Use `dotnet test tests/FishingGame.Core.Tests --filter FullyQualifiedName~FishingProfileTests` for the four in-memory fixtures. They do not change the live roster. For a manual trial, use the shipped examples above in a spring lake.
+
+## Local catch rolls (#26)
+
+GameHost runs each line, including solo play. FishingSession asks ICatchRoller for a fish and delay each time a wait starts. LocalCatchRoller shares the host random stream with the fight and draws size only after the correct hookset. The session owns spook penalties, empty waits and the #19 profile transitions.
+
+The roll stays on the host. Keep weights, eligibility rules, pending species and the correct hook choice out of public bite messages. Players can still inspect local files and code, so these rules are not secret from someone with the game installed.
