@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
+using FishingGame.Core.Game;
+using FishingGame.Core.World;
 using FishingGame.Core.Fish;
 using FishingGame.Core.Net;
 using FishingGame.Data;
@@ -16,10 +17,9 @@ public partial class Lake : Node3D
     private CallResult<LobbyCreated_t>? created;
     private CallResult<LobbyEnter_t>? joined;
     private CSteamID lobby, owner;
-    private LakeHost? host;
-    private LakeFrame? frame;
-    private ulong member, blocked;
-    private readonly List<ReceivedPacket> inbox = [];
+    private LakeSession? session, smokeGuest;
+    private readonly BiteSignal?[] signals = new BiteSignal?[2];
+    private readonly int[] catches = new int[2];
     private readonly Queue<string> lines = new();
     private readonly Label status = new(), log = new(), prompt = new();
     private readonly LineEdit code = new() { PlaceholderText = "Friend's lobby ID", MaxLength = 20 };
@@ -29,10 +29,10 @@ public partial class Lake : Node3D
     private readonly Label3D[] names = new Label3D[2];
     private readonly ImmediateMesh[] threads = new ImmediateMesh[2];
     private readonly string[] players = ["Host", "Guest"];
-    private double nextInput, nextFrame, clock, charge, deadline, nextHello;
+    private double clock, charge, landedAt;
     private bool charging, previous, offline;
     private int bait;
-    private int Seat => host == null ? 1 : 0;
+    private int Seat => session?.Hosting == true ? 0 : 1;
 
     public override void _Ready()
     {
@@ -61,12 +61,20 @@ public partial class Lake : Node3D
         chat.TextSubmitted += text =>
         {
             var clean = MessageCodec.SanitizeChat(text);
-            if (frame != null && clean.Length > 0) Send(new ChatMessage(clean));
+            if (session?.Client.Welcomed == true && clean.Length > 0) session.Client.Chat(clean);
             chat.Clear();
             chat.ReleaseFocus();
         };
         offline = OS.GetCmdlineUserArgs().Contains("--lake-smoke");
-        if (offline) { BeginHost(1); return; }
+        if (offline)
+        {
+            var hub = new LoopbackHub();
+            StartSession(hub.Connect(1), 1);
+            if (session == null) { GetTree().Quit(1); return; }
+            session.SetGuest(2);
+            smokeGuest = new LakeSession(hub.Connect(2), 1, FishDatabase.LoadAll(), new Random(2));
+            return;
+        }
         if (!SteamBootstrap.Start(out var error)) { status.Text = error; return; }
         net = new SteamTransport(id => lobby.IsValid() && id == Other());
         created = CallResult<LobbyCreated_t>.Create((result, failed) =>
@@ -75,8 +83,9 @@ public partial class Lake : Node3D
             if (failed || result.m_eResult != EResult.k_EResultOK) { status.Text = "Could not host"; return; }
             lobby = new(result.m_ulSteamIDLobby);
             owner = SteamUser.GetSteamID();
-            SteamMatchmaking.SetLobbyData(lobby, LobbyMetadata.GameKey, LakeHost.Build);
-            BeginHost(net.LocalId);
+            SteamMatchmaking.SetLobbyData(lobby, LobbyMetadata.GameKey, LakeSession.Build);
+            players[0] = SteamFriends.GetPersonaName();
+            StartSession(net, net.LocalId);
         });
         joined = CallResult<LobbyEnter_t>.Create((result, failed) =>
         {
@@ -84,14 +93,12 @@ public partial class Lake : Node3D
             if (failed || result.m_EChatRoomEnterResponse != 1) { status.Text = "Could not join. Check friendship and ID."; return; }
             lobby = new(result.m_ulSteamIDLobby);
             owner = SteamMatchmaking.GetLobbyOwner(lobby);
-            if (owner == SteamUser.GetSteamID() || SteamMatchmaking.GetLobbyData(lobby, LobbyMetadata.GameKey) != LakeHost.Build)
+            if (owner == SteamUser.GetSteamID() || SteamMatchmaking.GetLobbyData(lobby, LobbyMetadata.GameKey) != LakeSession.Build)
             { Leave("Wrong lobby or version"); return; }
             players[0] = SteamFriends.GetFriendPersonaName(owner);
             players[1] = SteamFriends.GetPersonaName();
             status.Text = "Waiting for host…";
-            deadline = clock + 20;
-            nextHello = 0; // _Process sends it, and again each second until the host answers
-
+            StartSession(net, owner.m_SteamID);
         });
         create.Pressed += () =>
         {
@@ -116,17 +123,35 @@ public partial class Lake : Node3D
         if (busy) status.Text = "Connecting…";
     }
 
-    private void BeginHost(ulong id)
+    private void StartSession(ITransport transport, ulong ownerId)
     {
-        players[0] = offline ? "Local" : SteamFriends.GetPersonaName();
         var fish = FishDatabase.LoadAll();
         if (fish.Count == 0) { Leave("Missing fish data"); return; }
-        host = new LakeHost(fish, new Random(), id);
-        host.Published += notice =>
+        if (net != null) net.Channel = (int)(lobby.m_SteamID & 0x7fffffff);
+        session = new LakeSession(transport, ownerId, fish, offline ? new Random(31) : new Random());
+        var client = session.Client;
+        int Index(ulong id) => id == ownerId ? 0 : 1;
+        client.ChatReceived += m => Message(Index(m.PlayerId), m.Text);
+        client.BiteReceived += m => signals[Index(m.PlayerId)] = m;
+        client.OwnNews += e => News(Seat, e);
+        client.OtherNews += (id, e) => News(Index(id), e);
+        client.Refused += m => Message(Seat, $"Request refused · {m.Code}");
+        client.PlayerLeft += _ => { catches[1] = 0; signals[1] = null; };
+    }
+
+    private void News(int seat, FishingEvent e)
+    {
+        if (e.Kind == FishingEventKind.Cast) signals[seat] = null;
+        if (seat == Seat && e.Kind is (FishingEventKind.Landed or FishingEventKind.TooEarly)) landedAt = clock;
+        if (e.Kind == FishingEventKind.Caught && e.Fish != null)
         {
-            ShowNotice(notice);
-            Broadcast(new(lobby.m_SteamID, Notice: notice), Delivery.Reliable);
-        };
+            catches[seat]++;
+            var clue = signals[seat] is { } s ? $" · {s.Tug} tug after {s.Seconds:0.0}s" : "";
+            Message(seat, $"caught {e.Fish.Name} · {e.SizeCm:0.0} cm{clue}");
+        }
+        if (e.Kind is FishingEventKind.Missed or FishingEventKind.GotAway or FishingEventKind.LineSnapped
+            or FishingEventKind.TooEarly or FishingEventKind.NothingBiting)
+            Message(seat, $"Fishing ended · {e.Kind}");
     }
 
     private ulong Other()
@@ -139,21 +164,9 @@ public partial class Lake : Node3D
         return 0;
     }
 
-    private void Send(IClientMessage input)
+    private void Message(int seat, string text)
     {
-        if (host != null) host.Local(input);
-        else if (lobby.IsValid()) net!.Send(owner.m_SteamID, MessageCodec.Encode(input),
-            input is MoveState or ReelInput ? Delivery.Unreliable : Delivery.Reliable);
-    }
-
-    private void Broadcast(LakePacket packet, Delivery mode)
-    {
-        if (host is { Guest: > 0 }) net!.Send(host.Guest, packet.Encode(), mode);
-    }
-
-    private void ShowNotice(LakeNotice n)
-    {
-        lines.Enqueue(players[n.Seat] + " · " + n.Text.ReplaceLineEndings(" "));
+        lines.Enqueue(players[seat] + " · " + text.ReplaceLineEndings(" "));
         if (lines.Count > 4) lines.Dequeue();
         log.Text = string.Join("\n", lines);
     }
@@ -162,10 +175,10 @@ public partial class Lake : Node3D
     {
         if (lobby.IsValid()) SteamMatchmaking.LeaveLobby(lobby);
         lobby = CSteamID.Nil;
-        host = null;
-        frame = null;
+        session = null;
+        Array.Clear(signals);
+        Array.Clear(catches);
         charging = previous = false;
-        blocked = member = 0;
         lines.Clear();
         log.Text = prompt.Text = "";
         status.Text = reason;
@@ -186,61 +199,59 @@ public partial class Lake : Node3D
     public override void _Process(double delta)
     {
         clock += delta;
+        if (!offline) SteamBootstrap.Tick();
+        if (session == null) return;
         if (!offline)
         {
-            SteamBootstrap.Tick();
-            if (!lobby.IsValid()) return;
             if (SteamMatchmaking.GetLobbyOwner(lobby) != owner) { Leave("Host left"); return; }
-            var other = Other();
-            if (member != other)
+            if (session.Hosting)
             {
-                member = other;
-                host?.Disconnect();
-                if (host != null && member != 0) players[1] = SteamFriends.GetFriendPersonaName(new CSteamID(member));
-            }
-            inbox.Clear();
-            net!.Receive(inbox);
-            foreach (var p in inbox)
-            {
-                if (p.From != member || p.From == blocked) continue;
-                if (host != null)
-                {
-                    if (host.Receive(p, member) == GateVerdict.Kick) { blocked = member; host.Disconnect(); }
-                }
-                else if (p.From == owner.m_SteamID && LakePacket.Read(p.Data, lobby.m_SteamID) is { } packet)
-                {
-                    if (packet.Frame is { Right: not null } state && state.Sequence > (frame?.Sequence ?? 0))
-                    { frame = state; deadline = clock + 10; }
-                    if (packet.Notice != null) ShowNotice(packet.Notice);
-                }
-            }
-            if (host == null && clock > deadline) { Leave("Host timed out"); return; }
-            // Steam may deliver our first packet before the host sees us in the lobby; it drops that one.
-            // Keep saying Hello until the first frame with our rod arrives.
-            if (host == null && frame == null && clock >= nextHello)
-            {
-                nextHello = clock + 1;
-                Send(new Hello(ProtocolLimits.ProtocolVersion, LakeHost.Build, 0));
+                var id = Other();
+                if (session.Peer != id && id != 0)
+                    players[1] = SteamFriends.GetFriendPersonaName(new CSteamID(id));
+                session.SetGuest(id);
             }
         }
-        if (host != null)
+        smokeGuest?.Tick(delta);
+        session.Tick(Math.Min(.1, delta));
+        if (session.Failure is { } reason) { Leave(reason); return; }
+        var c = session.Client;
+        if (!c.Welcomed) return;
+        var world = c.World;
+        var now = DateTime.UtcNow;
+        c.Others.TryGetValue(session.Peer, out var other);
+        status.Text = (Seat == 0 ? "Host" : "Guest") +
+            $" · {world.SeasonAt(now)}   {WorldState.FormatTime(world.TimeOfDayHours)}   {world.Weather}   {world.MoonAt(now)}" +
+            (other == null ? " · Waiting for friend" : "");
+        DrawRod(Seat, session.X - LakeBank.Center, c.Line);
+        DrawRod(1 - Seat, (other?.X ?? LakeBank.Center) - LakeBank.Center, other?.Line);
+        if (smokeGuest != null)
         {
-            frame = host.Tick(Math.Min(.1, delta));
-            if (clock >= nextFrame)
+            SmokeInput(c);
+            SmokeInput(smokeGuest.Client);
+            if (catches[0] > 0 && catches[1] > 0 && other != null && signals[0] != null && signals[1] != null)
             {
-                Broadcast(new(lobby.m_SteamID, frame), Delivery.Unreliable);
-                nextFrame = clock + .05;
+                GD.Print("LAKE: PASS, both seats caught fish through GameHost");
+                GetTree().Quit();
             }
+            else if (clock > 120) { GD.PushError("Lake smoke timed out"); GetTree().Quit(1); }
         }
-        if (frame == null) return;
-        status.Text = (Seat == 0 ? "Host" : "Guest") + " · " + frame.Conditions + (frame.Right == null ? " · Waiting for friend" : "");
-        DrawRod(0, frame.Left);
-        DrawRod(1, frame.Right);
-        Controls(Seat == 0 ? frame.Left : frame.Right!, delta);
+        else Controls(session, Math.Min(.1, delta));
     }
 
-    private void Controls(Angler me, double dt)
+    private static void SmokeInput(GameClient c)
     {
+        if (!c.Welcomed) return;
+        var line = c.Line;
+        if (line.State == FishingState.Idle) c.Cast(0, .5, "worm");
+        if (line.State == FishingState.Biting) c.Hook();
+        c.SetReeling(line.State == FishingState.Reeling && !line.Thrashing && !line.WindingUp && line.Tension < .7);
+    }
+
+    private void Controls(LakeSession lake, double dt)
+    {
+        var client = lake.Client;
+        var me = client.Line;
         bool typing = chat.HasFocus() || code.HasFocus();
         bool held = Input.IsKeyPressed(Key.Space);
         bool press = held && !previous;
@@ -250,7 +261,7 @@ public partial class Lake : Node3D
         {
             if (Input.IsKeyPressed(Key.Escape))
             {
-                if (charging || me.State != FishingState.Idle && !cancelSent) Send(new CancelCast());
+                if (charging || me.State != FishingState.Idle && !cancelSent) client.Cancel();
                 cancelSent = true;
                 charging = false;
             }
@@ -263,47 +274,47 @@ public partial class Lake : Node3D
                     if (Input.IsKeyPressed(Key.Key2)) bait = 5;
                     if (press) { charging = true; charge = 0; }
                     if (charging) charge = Math.Min(1, charge + dt / 1.2);
-                    if (charging && !held) { Send(new CastRequest(0, (float)charge, Baits.All[bait])); charging = false; }
+                    if (charging && !held) { client.Cast(0, charge, Baits.All[bait]); charging = false; }
                 }
-                else if (press && me.State == FishingState.Biting) Send(new HookSet());
+                else if (press && me.State == FishingState.Biting) client.Hook();
             }
         }
-        if (clock >= nextInput)
-        {
-            nextInput = clock + .065;
-            if (me.State == FishingState.Reeling) Send(new ReelInput(!typing && held ? 1 : 0));
-            if (me.State == FishingState.Idle)
-            {
-                float dir = typing || charging ? 0 : Input.IsKeyPressed(Key.A) ? -1 : Input.IsKeyPressed(Key.D) ? 1 : 0;
-                Send(new MoveState(dir, 0, 0, 0, 0));
-            }
-        }
+        client.SetReeling(!typing && held && me.State == FishingState.Reeling);
+        float dir = typing || charging ? 0 : Input.IsKeyPressed(Key.A) ? -1 : Input.IsKeyPressed(Key.D) ? 1 : 0;
+        lake.Walk(dir, dt);
+        var clue = signals[Seat];
         prompt.Text = me.State switch
         {
-            FishingState.Idle when charging => $"Release Space to cast  {charge:P0}  ·  {(charge >= 8.0/14 ? "Deep" : "Weeds")}",
+            FishingState.Idle when charging => $"Release Space to cast  {charge:P0}  ·  {Target(lake.X, charge)}",
             FishingState.Idle => $"A/D walk   1/2 bait ({Baits.All[bait]})   Hold Space to cast",
-            FishingState.Waiting => $"Waiting {me.Wait:0.0}s  ·  Esc to reel in",
-            FishingState.Biting => $"{me.Tug} tug after {me.Wait:0.0}s  ·  Press Space!",
-            FishingState.Reeling => $"{(me.Pulling ? "Release!" : "Hold Space")}   Tension {me.Tension:P0}   Landed {me.Progress:P0}",
+            FishingState.Waiting => $"Waiting {clock - landedAt:0.0}s  ·  Esc to reel in",
+            FishingState.Biting => $"{clue?.Tug} tug after {clue?.Seconds:0.0}s  ·  Press Space!",
+            FishingState.Reeling => $"{(me.Thrashing || me.WindingUp ? "Release!" : "Hold Space")}   Tension {me.Tension:P0}   Landed {me.Progress:P0}",
             _ => "Casting…"
         };
     }
     private bool cancelSent;
 
-    private void DrawRod(int index, Angler? a)
+    private static string Target(float x, double power)
+    {
+        var spots = WorldMap.SpotsAt(x, LakeBank.Z - (float)FishingSession.DistanceForPower(new FishingTuning(), power));
+        return spots.Count == 0 ? "Open water" : string.Join(", ", spots);
+    }
+
+    private void DrawRod(int index, float x, LineView? a)
     {
         var line = threads[index];
         line.ClearSurfaces();
         bodies[index].Visible = a != null;
         floats[index].Visible = a != null && a.State != FishingState.Idle;
         if (a == null) return;
-        bodies[index].Position = new Vector3(a.X, 0, 0);
-        names[index].Text = $"{players[index]} · {a.Catches}";
+        bodies[index].Position = new Vector3(x, 0, 0);
+        names[index].Text = $"{players[index]} · {catches[index]}";
         if (!floats[index].Visible) return;
-        float z = (float)(-a.Distance * (a.State == FishingState.Reeling ? 1 - a.Progress : 1));
-        floats[index].Position = new(a.X, a.State == FishingState.Biting ? .45f : .12f, z);
+        float z = (float)((a.LandZ - LakeBank.Z) * (a.State == FishingState.Reeling ? 1 - a.Progress : 1));
+        floats[index].Position = new(a.LandX - LakeBank.Center, a.State == FishingState.Biting ? .45f : .12f, z);
         line.SurfaceBegin(Godot.Mesh.PrimitiveType.Lines);
-        line.SurfaceAddVertex(new(a.X + .28f, 1.9f, -1));
+        line.SurfaceAddVertex(new(x + .28f, 1.9f, -1));
         line.SurfaceAddVertex(floats[index].Position);
         line.SurfaceEnd();
     }

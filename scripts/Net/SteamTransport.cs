@@ -12,7 +12,7 @@ namespace FishingGame.Net;
 /// </summary>
 public sealed class SteamTransport : ITransport, IDisposable
 {
-    private const int Channel = 0;
+    public int Channel { get; set; }
 
     private readonly Func<ulong, bool> _allowPeer;
     private readonly Callback<SteamNetworkingMessagesSessionRequest_t> _sessionRequest;

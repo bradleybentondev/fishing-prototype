@@ -8,6 +8,8 @@ public class ServerCodecTests
     public static TheoryData<IServerMessage> AllMessages() => new()
     {
         new Welcome(1),
+        new ChatLine(7, "Hello lake"),
+        new BiteSignal(7, "Strong", 4.5f),
         new Rejected("Your fish data differs from the host's"),
         new WorldSync(12.5, 7.25f, Weather.Rain, true, Season.Winter, null, MoonPhase.Full),
         new SpotEventStarted(WorldEvent.Chum, Rarity.Uncommon, WaterType.Lake, 10, -20, 6, 15.5, 42),

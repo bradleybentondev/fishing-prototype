@@ -16,6 +16,8 @@ public enum ServerMessageType : byte
     FishingNews = 8,
     ActionRejected = 9,
     PlayerCorrection = 10,
+    ChatLine = 11,
+    BiteSignal = 12,
 }
 
 /// <summary>Why the host refused an intent. Shown to the player who asked.</summary>
@@ -72,6 +74,10 @@ public sealed record ActionRejected(MessageType For, RejectCode Code) : IServerM
 { public ServerMessageType Type => ServerMessageType.ActionRejected; }
 
 /// <summary>The host refused a move: the player is put back here.</summary>
+public sealed record ChatLine(ulong PlayerId, string Text) : IServerMessage
+{ public ServerMessageType Type => ServerMessageType.ChatLine; }
+public sealed record BiteSignal(ulong PlayerId, string Tug, float Seconds) : IServerMessage
+{ public ServerMessageType Type => ServerMessageType.BiteSignal; }
 public sealed record PlayerCorrection(float X, float Y, float Z) : IServerMessage
 { public ServerMessageType Type => ServerMessageType.PlayerCorrection; }
 
@@ -110,6 +116,8 @@ public static partial class ServerCodec
                 break;
             case FishingNews m: w.U64(m.PlayerId); w.U8((byte)m.Kind); w.Str(m.FishId); w.F32(m.SizeCm); break;
             case ActionRejected m: w.U8((byte)m.For); w.U8((byte)m.Code); break;
+            case ChatLine m: w.U64(m.PlayerId); w.Str(m.Text); break;
+            case BiteSignal m: w.U64(m.PlayerId); w.Str(m.Tug); w.F32(m.Seconds); break;
             case PlayerCorrection m: w.F32(m.X); w.F32(m.Y); w.F32(m.Z); break;
             default: throw new ArgumentException($"Unknown message {message.GetType().Name}");
         }
@@ -178,6 +186,13 @@ public static partial class ServerCodec
             case ServerMessageType.ActionRejected:
                 return r.U8(out var forType) && r.U8(out var code) && Enum.IsDefined((MessageType)forType) && Enum.IsDefined((RejectCode)code)
                     ? new ActionRejected((MessageType)forType, (RejectCode)code) : null;
+            case ServerMessageType.ChatLine:
+                if (!r.U64(out var sender) || !r.Str(ProtocolLimits.MaxChatBytes, out var text)) return null;
+                text = MessageCodec.SanitizeChat(text);
+                return text.Length is > 0 and <= ProtocolLimits.MaxChatChars ? new ChatLine(sender, text) : null;
+            case ServerMessageType.BiteSignal:
+                return r.U64(out var angler) && r.Str(12, out var tug) && tug is "Light" or "Strong" or "Heavy"
+                    && r.F32(out var seconds) && seconds >= 0 ? new BiteSignal(angler, tug, seconds) : null;
             case ServerMessageType.PlayerCorrection:
                 return r.F32(out var cx) && r.F32(out var cy) && r.F32(out var cz) ? new PlayerCorrection(cx, cy, cz) : null;
             default:

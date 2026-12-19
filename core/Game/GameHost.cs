@@ -18,6 +18,7 @@ public sealed class GameHost
         public float X = WorldMap.SpawnX, Y, Z = WorldMap.SpawnZ, Yaw;
         public ushort Animation;
         public double LastMoveAt;
+        public double WaitSeconds;
         public bool MoveDirty = true;
         public bool Reeling;
         public double LastReelAt = double.NegativeInfinity;
@@ -72,6 +73,8 @@ public sealed class GameHost
     /// and their hook arrives late. Zero for a purely local game.
     /// </summary>
     public double BiteSlackSeconds { get; init; } = 0.25;
+    public ulong? LocalPlayerId { get; init; }
+    public LakeBank? Bank { get; init; }
 
     /// <summary>Spawns birds-diving and school events on salt water by itself. Tests turn it off.</summary>
     public bool RandomSpotEvents { get; init; } = true;
@@ -120,6 +123,7 @@ public sealed class GameHost
         {
             _events.Clear();
             bool reeling = p.Reeling && _now - p.LastReelAt <= ReelHoldSeconds;
+            if (p.Session.State == FishingState.Waiting) p.WaitSeconds += dt;
             p.Session.Tick(dt, reeling, _events);
             Announce(p, _events);
             SendLine(p, force: false);
@@ -162,6 +166,7 @@ public sealed class GameHost
 
         switch (message)
         {
+            case ChatMessage m: Broadcast(new ChatLine(p.Id, m.Text), Delivery.Reliable); break;
             case MoveState m: Move(p, m); break;
             case CastRequest m: Cast(p, m); break;
             case HookSet:
@@ -202,8 +207,9 @@ public sealed class GameHost
         if (_players.ContainsKey(id)) return;
 
         _gate.MarkGreeted(id);
-        var tuning = _tuning with { BiteWindowSeconds = _tuning.BiteWindowSeconds + BiteSlackSeconds };
+        var tuning = id == LocalPlayerId ? _tuning : _tuning with { BiteWindowSeconds = _tuning.BiteWindowSeconds + BiteSlackSeconds };
         var player = new Player(id, new FishingSession(_roster, tuning, _rng)) { LastMoveAt = _now };
+        if (Bank != null) { player.X = Bank.StartX(id); player.Z = LakeBank.Z; }
         _players[id] = player;
 
         Send(id, new Welcome(ProtocolLimits.ProtocolVersion), Delivery.Reliable);
@@ -226,12 +232,13 @@ public sealed class GameHost
         float allowed = (float)(WorldMap.MoveSpeed * MoveSpeedSlack * elapsed) + MoveDistanceSlack;
 
         // The yaw is always taken (players aim while charging); the position only when the move is legal.
-        p.Yaw = m.Yaw;
+        p.Yaw = Bank == null ? m.Yaw : 0;
         p.Animation = m.AnimationId;
         p.MoveDirty = true;
         if (!moved) return;
 
-        bool legal = p.Session.State == FishingState.Idle && distance <= allowed && WorldMap.Walkable(m.X, m.Z) && MathF.Abs(m.Y) < 5;
+        bool legal = (Bank == null || Bank.Allows(p.Id, m.X, m.Y, m.Z))
+            && p.Session.State == FishingState.Idle && distance <= allowed && WorldMap.Walkable(m.X, m.Z) && MathF.Abs(m.Y) < 5;
         if (!legal)
         {
             Send(p.Id, new PlayerCorrection(p.X, p.Y, p.Z), Delivery.Reliable);
@@ -246,11 +253,12 @@ public sealed class GameHost
         if (p.Session.State != FishingState.Idle) { Reject(p, MessageType.CastRequest, RejectCode.Busy); return; }
         if (!Baits.All.Contains(m.BaitId)) { Reject(p, MessageType.CastRequest, RejectCode.UnknownBait); return; }
 
-        var (x, z) = WorldMap.LandingPoint(p.X, p.Z, m.Yaw, FishingSession.DistanceForPower(_tuning, m.Power));
+        float yaw = Bank == null ? m.Yaw : 0;
+        var (x, z) = WorldMap.LandingPoint(p.X, p.Z, yaw, FishingSession.DistanceForPower(_tuning, m.Power));
         var water = WorldMap.WaterAt(x, z);
         if (water is null) { Reject(p, MessageType.CastRequest, RejectCode.LandsOnLand); return; }
 
-        p.Yaw = m.Yaw;
+        p.Yaw = yaw;
         p.MoveDirty = true;
         p.LandX = x; p.LandZ = z;
         p.Reeling = false;
@@ -281,7 +289,11 @@ public sealed class GameHost
     {
         foreach (var e in events)
         {
-            string fish = e.Kind == FishingEventKind.Bite ? "" : e.Fish?.Id ?? "";
+            if (e.Kind is FishingEventKind.Landed or FishingEventKind.TooEarly) p.WaitSeconds = 0;
+            if (e.Kind == FishingEventKind.Bite && _tuning.BiteClues && e.Fish != null)
+                Broadcast(new BiteSignal(p.Id, FishingSession.TugFor(e.Fish), (float)p.WaitSeconds), Delivery.Reliable);
+            string fish = e.Kind == FishingEventKind.Bite || (_tuning.BiteClues && e.Kind != FishingEventKind.Caught)
+                ? "" : e.Fish?.Id ?? "";
             Broadcast(new FishingNews(p.Id, e.Kind, fish, (float)e.SizeCm), Delivery.Reliable);
         }
     }
@@ -313,7 +325,8 @@ public sealed class GameHost
         if (World.SpotEvents.Count(e => e.Kind != WorldEvent.Chum) >= 3 || _rng.NextDouble() > 0.5) return;
 
         var kind = _rng.Next(2) == 0 ? WorldEvent.BirdsDiving : WorldEvent.School;
-        var zone = WorldMap.Waters.First(w => w.Type == (_rng.Next(2) == 0 ? WaterType.Coast : WaterType.Offshore));
+        var water = _rng.Next(2) == 0 ? WaterType.Coast : WaterType.Offshore;
+        var zone = WorldMap.Waters.First(w => w.Type == water);
         const float radius = 5;
         float x = zone.Area.X + radius + (float)_rng.NextDouble() * Math.Max(0, zone.Area.Width - 2 * radius);
         float z = zone.Area.Z + radius + (float)_rng.NextDouble() * Math.Max(0, zone.Area.Depth - 2 * radius);

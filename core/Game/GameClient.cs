@@ -58,6 +58,10 @@ public sealed class GameClient
     public IReadOnlyDictionary<ulong, RemotePlayer> Others => _others;
 
     /// <summary>Something happened on this player's own line.</summary>
+    public event Action<ChatLine>? ChatReceived;
+    public event Action<BiteSignal>? BiteReceived;
+    public double SilenceSeconds { get; private set; }
+    public void Chat(string text) => Send(new ChatMessage(text), Delivery.Reliable);
     public event Action<FishingEvent>? OwnNews;
     /// <summary>Something happened on another player's line.</summary>
     public event Action<ulong, FishingEvent>? OtherNews;
@@ -113,6 +117,7 @@ public sealed class GameClient
     public void Tick(double dt)
     {
         _now += Math.Max(0, dt);
+        SilenceSeconds += Math.Max(0, dt);
         _inbox.Clear();
         while (_net.Receive(_inbox, 256) > 0)
         {
@@ -139,8 +144,11 @@ public sealed class GameClient
     private void Handle(byte[] data)
     {
         if (!ServerCodec.TryDecode(data, out var message, out _)) return;
+        SilenceSeconds = 0;
         switch (message)
         {
+            case ChatLine m: ChatReceived?.Invoke(m); break;
+            case BiteSignal m: BiteReceived?.Invoke(m); break;
             case Welcome: Welcomed = true; break;
             case Rejected m: RejectedReason = m.Reason; break;
             case WorldSync m:

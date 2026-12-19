@@ -10,6 +10,17 @@ public class GameHostTests
     private const float SpawnX = WorldMap.SpawnX, SpawnZ = WorldMap.SpawnZ;
 
     [Fact]
+    public void Spot_event_rolls_always_select_a_real_saltwater_zone()
+    {
+        var host = new GameHost(new LoopbackHub().Connect(1), Lobby.Roster, new Random(42));
+        var seen = new HashSet<WaterType>();
+        host.World.SpotEventStarted += e => seen.Add(e.Water);
+        for (int i = 0; i < 200; i++) host.Tick(host.World.SecondsPerHour);
+        Assert.Contains(WaterType.Coast, seen);
+        Assert.Contains(WaterType.Offshore, seen);
+    }
+
+    [Fact]
     public void A_matching_client_is_welcomed_and_gets_the_world()
     {
         var lobby = new Lobby();
