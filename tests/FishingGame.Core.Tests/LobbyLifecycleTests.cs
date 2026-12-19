@@ -108,6 +108,13 @@ internal sealed class FakeLobbyPlatform : ILobbyPlatform
     }
 
     public void Update(ulong lobbyId) => LobbyUpdated?.Invoke(lobbyId);
+
+    /// <summary>Steam hands the lobby to another member (the owner left, or SetLobbyOwner), then says the lobby changed.</summary>
+    public void TransferOwner(ulong lobbyId, ulong newOwner, bool announce = true)
+    {
+        _owners[lobbyId] = newOwner;
+        if (announce) LobbyUpdated?.Invoke(lobbyId);
+    }
 }
 
 public class LobbyLifecycleTests

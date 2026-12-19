@@ -106,10 +106,36 @@ public sealed class WorldState(Random rng, double startHour = 8)
         _spotEvents.RemoveAll(e => e.EndsAtHour <= TotalHours);
     }
 
-    /// <summary>Mirror only: adds a spot event the host started.</summary>
-    public void ApplySpotEvent(SpotEvent e)
+    /// <summary>
+    /// Mirror only: adds a spot event the host started. An identical event already here is not added again (a rejoin or
+    /// a new host sends every live event once more). Returns whether the event is new.
+    /// </summary>
+    public bool ApplySpotEvent(SpotEvent e)
     {
-        if (e.EndsAtHour > TotalHours) AddSpotEvent(e);
+        if (e.EndsAtHour <= TotalHours || _spotEvents.Contains(e)) return false;
+        AddSpotEvent(e);
+        return true;
+    }
+
+    /// <summary>
+    /// Host handoff: sets the clock, weather, rain memory, debug overrides and live spot events exactly, as the new
+    /// host copies them from the world it had been mirroring. Raises no events, because nobody is listening yet and
+    /// a replayed chum slick must not look like a new throw. Works on a host's world and on a mirror.
+    /// </summary>
+    public void Restore(double totalHours, double timeOfDay, Weather weather, bool afterRain,
+        Season? season, Tide? tide, MoonPhase? moon, IEnumerable<SpotEvent> spotEvents)
+    {
+        TotalHours = Math.Max(0, totalHours);
+        TimeOfDayHours = ((timeOfDay % 24) + 24) % 24;
+        Weather = weather;
+        _mirrorAfterRain = afterRain;
+        _hoursSinceRain = afterRain && !IsRainy(weather) ? 0 : double.PositiveInfinity;
+        _hoursUntilWeather = WeatherHours;
+        SeasonOverride = season;
+        TideOverride = tide;
+        MoonOverride = moon;
+        _spotEvents.Clear();
+        foreach (var e in spotEvents) if (e.EndsAtHour > TotalHours) _spotEvents.Add(e);
     }
 
     /// <summary>Chum slick radius in meters and how long it lasts in in-game hours.</summary>

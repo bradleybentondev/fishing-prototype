@@ -55,11 +55,25 @@ internal sealed class ListenTransport(ITransport local, ITransport remote) : ITr
     }
 }
 
+// The client keeps its transport for its whole life, so a guest that becomes host (host handoff) keeps the same
+// GameClient, its events and its subscribers: only what is underneath changes, from Steam to the loopback hub.
+internal sealed class SwitchTransport(ITransport inner) : ITransport
+{
+    public ITransport Inner { get; set; } = inner;
+    public ulong LocalId => Inner.LocalId;
+    public bool Send(ulong to, ReadOnlySpan<byte> data, Delivery delivery) => Inner.Send(to, data, delivery);
+    public int Receive(List<ReceivedPacket> into, int max = 64) => Inner.Receive(into, max);
+}
+
 public sealed class LakeSession
 {
     // Bumped to lake-3: Welcome carries a seat and rooms hold up to 12, so a lake-2 build can't talk to this one.
     public const string Build = "lake-3";
-    private readonly GameHost? host;
+    private GameHost? host;
+    private readonly ITransport net;
+    private readonly IReadOnlyList<FishDefinition> fish;
+    private readonly Random rng;
+    private readonly SwitchTransport clientNet;
     private readonly HashSet<ulong> members = [];
     private double elapsed, retryAt;
     private int seated = -1;
@@ -84,28 +98,80 @@ public sealed class LakeSession
         int maxPlayers = ProtocolLimits.MaxPlayers)
     {
         maxPlayers = Math.Clamp(maxPlayers, 1, ProtocolLimits.MaxPlayers);
+        this.net = net;
+        this.fish = fish;
+        this.rng = rng;
         Bank = new(maxPlayers);
         X = LakeBank.StartX(0);
+        ulong hostId = owner;
+        var clientEnd = net;
         if (owner == net.LocalId)
         {
-            var hub = new LoopbackHub();
-            var server = new ListenTransport(hub.Connect(0), net);
-            host = new GameHost(server, fish, rng, new FishingTuning { BiteClues = true }, Build)
-            {
-                Bank = Bank,
-                LocalPlayerId = owner,
-                RandomSpotEvents = false,
-                MaxPlayers = maxPlayers,
-            };
-            host.AddMember(owner);
-            members.Add(owner);
-            Client = new GameClient(hub.Connect(owner), 0, fish, Build);
+            clientEnd = StartHost(owner);
+            hostId = 0;
         }
-        else
-        {
-            Client = new GameClient(net, owner, fish, Build);
-        }
+        clientNet = new SwitchTransport(clientEnd);
+        Client = new GameClient(clientNet, hostId, fish, Build);
         Client.Corrected += (x, _, _) => X = x;
+    }
+
+    /// <summary>
+    /// Builds the host over the Steam transport and the in-process loopback its own client talks through, and returns
+    /// the client's end of that loopback. The owner is the first member.
+    /// </summary>
+    private ITransport StartHost(ulong owner)
+    {
+        var hub = new LoopbackHub();
+        var server = new ListenTransport(hub.Connect(0), net);
+        host = new GameHost(server, fish, rng, new FishingTuning { BiteClues = true }, Build)
+        {
+            Bank = Bank,
+            LocalPlayerId = owner,
+            RandomSpotEvents = false,
+            MaxPlayers = Bank.Seats,
+        };
+        host.AddMember(owner);
+        members.Add(owner);
+        return hub.Connect(owner);
+    }
+
+    /// <summary>
+    /// The lobby owner changed (the old host left). If newOwner is this player, this session becomes the host: it builds
+    /// a GameHost from what its client mirrored (world, players and seats; no lines), loads the bans, adds the lobby
+    /// members and says Hello to itself over the loopback. Otherwise the client switches to the new host and says Hello
+    /// to it. Either way every line in flight is cancelled once, the session id changes, and the old host's packets are
+    /// ignored. The same Client keeps serving the UI; Hosting turns true for the new owner.
+    /// </summary>
+    /// <param name="newOwner">The Steam ID of the new lobby owner.</param>
+    /// <param name="bans">The ban list read from lobby metadata (LobbyMetadata.DecodeBans on the fg_bans value).</param>
+    /// <param name="lobbyMembers">
+    /// Every current lobby member, for the new host to accept Hellos from. Players the client knew who are not in it
+    /// get no reservation. Null keeps everyone the client knew except the old host; AddMember can add the rest.
+    /// </param>
+    public void HandOff(ulong newOwner, IEnumerable<ulong> bans, IEnumerable<ulong>? lobbyMembers = null)
+    {
+        if (newOwner == 0 || newOwner == Client.HostId || host != null) return;
+        elapsed = 0; // the join timeout starts over with the new host
+        retryAt = 0;
+        if (newOwner != Client.Id)
+        {
+            Client.SetHost(newOwner);
+            Client.Connect();
+            return;
+        }
+
+        var live = lobbyMembers?.ToHashSet();
+        var snapshot = Client.TakeSnapshot(Bank);
+        var oldHost = Client.HostId;
+        var known = snapshot.Players
+            .Where(p => p.Id == newOwner || (live?.Contains(p.Id) ?? p.Id != oldHost))
+            .ToList();
+        var clientEnd = StartHost(newOwner);
+        host!.Restore(snapshot with { Players = known }, bans);
+        foreach (var id in live ?? known.Select(p => p.Id)) AddMember(id);
+        clientNet.Inner = clientEnd;
+        Client.SetHost(0);
+        Client.Connect();
     }
 
     /// <summary>Lets a lobby member say Hello. Host only; the local player is already a member.</summary>

@@ -135,11 +135,11 @@ Rules the host keeps:
 - **Casts are measured from the host's copy of the player.** The client sends any queued position, reliably, just before a cast or chum throw.
 - **Progression stays on the client.** The host doesn't know coins, bait stock or the bucket. A client spends bait when the host says `Hooked`, records the catch on `Caught`, and spends chum when the host's `SpotEventStarted` names it as the thrower.
 
-Not wired yet: emotes, cosmetics, scouting, journal sharing, instruments and props (their client messages are decoded and rate-limited, and the host ignores them); the Steam transport for the host's own player; host handoff.
+Not wired yet: emotes, cosmetics, scouting, journal sharing, instruments and props (their client messages are decoded and rate-limited, and the host ignores them); the Steam transport for the host's own player.
 
 # Not client messages
 
-- **Kick and ban** are host-local actions against Steam IDs (`GameHost.Kick`); only the votes that lead to a kick are a client message. The ban list is stored in lobby metadata so it survives a host handoff.
+- **Kick and ban** are host-local actions against Steam IDs (`GameHost.Kick`); only the votes that lead to a kick are a client message. The ban list is stored in lobby metadata so it survives a host handoff (see "Host handoff").
 - **Personal blocks and mutes** never leave the blocking player's machine.
 - **Reports** open the player's Steam profile in the overlay; nothing goes to the host.
 - **Lobby settings and tags** are written only by the lobby owner through Steam lobby metadata.
@@ -148,6 +148,42 @@ Not wired yet: emotes, cosmetics, scouting, journal sharing, instruments and pro
 
 # Host handoff
 
-When the host quits, Steam makes another member the lobby owner, and that client becomes host.
-It rebuilds state from what every client already mirrors (positions, loadouts, props) and reads the ban list from lobby metadata.
-Casts and minigames in flight are cancelled. Every client sends a new `Hello` (new nonce) to the new host and gets a new session id, so nothing addressed to the old host's sessions can be applied.
+No new message type: a handoff is a new `Hello` to a different host. The code is `LakeSession.HandOff`, `GameClient.SetHost` and `TakeSnapshot`, `GameHost.Restore` (`core/Game/GameHost.Handoff.cs`) and `LobbyLifecycle.MigrateHost`.
+
+## What happens
+
+1. The lobby owner leaves. Steam makes another member the owner. `LobbyLifecycle` (with `MigrateHost` on) stays in the lobby, raises `MemberLeft` for the old owner and then `OwnerChanged(newOwner)`. The new owner has already rewritten the listing metadata (only an owner can): occupancy, and it adopts the visibility and no-spoilers flag the old owner wrote.
+2. Every client calls `LakeSession.HandOff(newOwner, bans, lobbyMembers)` with the ban list read from `fg_bans` (`LobbyMetadata.DecodeBans`) and the current lobby member list.
+3. **The new owner's session becomes the host.** Before anything is cleared it takes `GameClient.TakeSnapshot` of what it mirrored, builds a `GameHost` over the same Steam transport and an in-process loopback for its own seat (the same as a session that created the lobby), and calls `GameHost.Restore(snapshot, bans)`. Its `GameClient` object stays, with its events and subscribers; only its transport changes to the loopback, so `Client`, `Hosting` and every UI binding keep working.
+4. **Every other session** calls `GameClient.SetHost(newOwner)` and sends `Hello` to it.
+
+## What is restored, and what is not
+
+| State | After the handoff |
+|---|---|
+| World clock, time of day, weather, after-rain flag, season/tide/moon debug overrides | Restored from the new host's mirror, which is at most one network delay behind the old host. The next `WorldSync` is sent at once |
+| Spot events (chum slicks, birds, schools) with their end hour and thrower | Restored. A client that already has an identical event ignores the replay, so nothing is doubled and the thrower is not charged chum again (`OwnChumThrown` fires only for a new event) |
+| Bans | Loaded into the gate and `Bans` from the metadata value (`LoadBans`). A banned player's `Hello` gets `Kicked(banned)` and no `Welcome`, as before. A banned ID never gets a reservation |
+| Players, seats, positions | Each known player gets a **reservation**: their seat (read from their `PlayerMoved` position through the bank for other players, from `Welcome` for the new host's own seat) and last position. They are not welcomed until they say `Hello`; when they do they get a new session id and the reserved seat and position (if the position is still legal). Until then their seat is held, so a newcomer cannot take it |
+| Reservations nobody claims | Dropped after `GameHost.ReservationSeconds` (20 s) of host time; the seat is free again |
+| Lines (cast, wait, bite, reel) | **Not restored.** Every cast in flight is cancelled. The new host starts every line `Idle` |
+| Cast ids, `LineUpdate` seq | Restart: the new host's counters start at 1 and a session's cast ids start at 1 again |
+| Catches, coins, bait, journal | Local to each client and unaffected. A catch recorded on `Caught` before the handoff stays recorded; the handoff never repeats or revokes it |
+| Votes, rate limits, strikes | Start fresh |
+
+Voyage legs, forecast and minigame turns (named in the issue) do not exist yet and are not part of the snapshot.
+
+## What a client does at `SetHost`
+
+- From this call on every packet from the old host is dropped, including one already in flight or delayed (`LineUpdate`, `FishingNews`, `Caught`, `WorldSync`, `PlayerLeft`, `Kicked`, even a `Welcome`): a client accepts packets only from its current `HostId`.
+- It forgets the old host's state: the session id and `Welcomed`, the line `Seq` counters (so the new host's `Seq` 1 is accepted), cast ids, and the roster. The roster is rebuilt as the new host greets everyone (`RosterChanged` fires; `PlayerLeft` does not).
+- It picks a new join nonce (`NewJoin`) and `Hello`s the new host; `Welcome` brings the new session id and the seat.
+- Its own line, if one was out, is cancelled **once**: `OwnNews(Cancelled)` is raised at `SetHost` and the line becomes `Idle`. The new host's snapshot never repeats it. Other players' lines become `Idle` locally.
+- `LakeSession` also restarts its join timeout, so a long-running session is not reported as "Host timed out" while it waits for the new host.
+- A first `Hello` that reaches the new owner before it has become host is lost; `LakeSession` repeats `Hello` once a second until welcomed.
+
+## What Lake must do
+
+1. `LobbyLifecycle.MigrateHost = true`.
+2. On `OwnerChanged(newOwner)`: `session.HandOff(newOwner, LobbyMetadata.DecodeBans(platform.GetData(lobbyId, LobbyMetadata.Bans)), lobby.Members)`. When the local player is the new owner, also wire the host-only code the first host wires (kick, `BansChanged` to `fg_bans`, `AddMember` and `RemoveMember` on member events).
+3. Keep `HostLeft` for a lobby that is gone: it now fires only when no member owns the lobby.
