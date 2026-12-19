@@ -5,15 +5,16 @@ namespace FishingGame.Core.Tests;
 public class HostMessageGateTests
 {
     private const ulong Alice = 1001, Mallory = 666, Stranger = 42;
+    private const uint Session = 0x5E55;
 
     private static HostMessageGate GreetedGate(params ulong[] players)
     {
         var gate = new HostMessageGate();
-        foreach (var p in players) { gate.AddMember(p); gate.MarkGreeted(p); }
+        foreach (var p in players) { gate.AddMember(p); gate.MarkGreeted(p, Session); }
         return gate;
     }
 
-    private static byte[] Chat(string s) => MessageCodec.Encode(new ChatMessage(s));
+    private static byte[] Chat(string s) => MessageCodec.Encode(new ChatMessage(s), Session);
 
     [Fact]
     public void Member_message_is_accepted()
@@ -42,9 +43,9 @@ public class HostMessageGateTests
         var gate = new HostMessageGate();
         gate.AddMember(Alice);
         Assert.Equal(DropReason.NotHelloFirst, gate.Accept(Alice, Chat("hi"), 0).Reason);
-        var hello = MessageCodec.Encode(new Hello(ProtocolLimits.ProtocolVersion, "dev", 0));
+        var hello = MessageCodec.Encode(new Hello(ProtocolLimits.ProtocolVersion, "dev", 0, 1));
         Assert.Equal(GateVerdict.Accepted, gate.Accept(Alice, hello, 0).Verdict);
-        gate.MarkGreeted(Alice);
+        gate.MarkGreeted(Alice, Session);
         Assert.Equal(GateVerdict.Accepted, gate.Accept(Alice, Chat("hi"), 0.1).Verdict);
     }
 
@@ -110,7 +111,7 @@ public class HostMessageGateTests
         var client = hub.Connect(Alice);
         var gate = GreetedGate(Alice);
 
-        Assert.True(client.Send(1, MessageCodec.Encode(new CastRequest(0.5f, 0.8f, "worm")), Delivery.Reliable));
+        Assert.True(client.Send(1, MessageCodec.Encode(new CastRequest(0.5f, 0.8f, "worm", 1), Session), Delivery.Reliable));
         var inbox = new List<ReceivedPacket>();
         Assert.Equal(1, host.Receive(inbox));
 

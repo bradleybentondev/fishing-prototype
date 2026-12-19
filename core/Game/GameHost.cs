@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using FishingGame.Core.Fish;
 using FishingGame.Core.Net;
 using FishingGame.Core.World;
@@ -25,6 +26,15 @@ public sealed class GameHost
         public float LandX, LandZ;
         public FishingState LastSentState = FishingState.Idle;
         public double LineSentAt = double.NegativeInfinity;
+
+        /// <summary>Issued in Welcome; every later message from this player must carry it.</summary>
+        public uint SessionId;
+        /// <summary>The Hello nonce this session answers. The same nonce again is a retry, a new one a restarted join.</summary>
+        public uint Nonce;
+        /// <summary>Highest CastRequest id seen this session, accepted or refused. Anything not above it is a replay.</summary>
+        public uint LastCastId;
+        /// <summary>The cast the line belongs to. Hook, reel and cancel only count when they name it and the line is out.</summary>
+        public uint CastId;
     }
 
     /// <summary>How long a ReelInput stays valid. A client that stops sending stops reeling.</summary>
@@ -41,6 +51,9 @@ public sealed class GameHost
     private readonly HostMessageGate _gate = new();
     private readonly Dictionary<ulong, Player> _players = [];
     private readonly HashSet<ulong> _members = [];
+    // Kept for the host's lifetime, not the player's: a player who leaves and returns must not restart at 1,
+    // or other clients would drop their updates as old.
+    private readonly Dictionary<ulong, uint> _lineSeq = [];
     private readonly List<ReceivedPacket> _inbox = [];
     private readonly List<FishingEvent> _events = [];
     private double _now;
@@ -156,6 +169,7 @@ public sealed class GameHost
         }
         if (result.Verdict != GateVerdict.Accepted)
         {
+            if (result.Reason == DropReason.StaleSession) Log?.Invoke($"{packet.From}: stale session, dropped {result.Detail}");
             if (result.Reason == DropReason.NotHelloFirst) Send(packet.From, new ActionRejected(MessageType.Hello, RejectCode.NotHelloFirst), Delivery.Reliable);
             return;
         }
@@ -169,18 +183,21 @@ public sealed class GameHost
             case ChatMessage m: Broadcast(new ChatLine(p.Id, m.Text), Delivery.Reliable); break;
             case MoveState m: Move(p, m); break;
             case CastRequest m: Cast(p, m); break;
-            case HookSet:
+            case HookSet m:
+                if (!IsActiveCast(p, m.CastId)) { Reject(p, MessageType.HookSet, RejectCode.Stale); break; }
                 _events.Clear();
                 p.Session.PressHook(_events);
                 Announce(p, _events);
                 SendLine(p, force: false);
                 break;
             case ReelInput m:
-                if (p.Session.State != FishingState.Reeling) break;
+                // Streams at 12/s, so a stale one is dropped without an answer.
+                if (!IsActiveCast(p, m.CastId) || p.Session.State != FishingState.Reeling) break;
                 p.Reeling = m.Strength >= 0.5f;
                 p.LastReelAt = _now;
                 break;
-            case CancelCast:
+            case CancelCast m:
+                if (!IsActiveCast(p, m.CastId)) { Reject(p, MessageType.CancelCast, RejectCode.Stale); break; }
                 _events.Clear();
                 p.Session.Cancel(_events);
                 Announce(p, _events);
@@ -204,15 +221,48 @@ public sealed class GameHost
             RemoveMember(id);
             return;
         }
-        if (_players.ContainsKey(id)) return;
 
-        _gate.MarkGreeted(id);
+        if (_players.TryGetValue(id, out var existing))
+        {
+            // The first Welcome may have been lost: the same nonce is a retry, so answer it the same way and change nothing.
+            if (existing.Nonce == hello.ClientNonce)
+            {
+                Send(id, new Welcome(ProtocolLimits.ProtocolVersion, existing.SessionId, existing.Nonce), Delivery.Reliable);
+                return;
+            }
+            // A new nonce means the client restarted its join. Whatever it had out belongs to the old session.
+            _events.Clear();
+            existing.Session.Cancel(_events);
+            Announce(existing, _events);
+            SendLine(existing, force: false);
+            existing.Reeling = false;
+            existing.WaitSeconds = 0;
+            existing.LastCastId = 0;
+            existing.CastId = 0;
+            existing.Nonce = hello.ClientNonce;
+            existing.SessionId = NewSessionId(existing.SessionId);
+            _gate.MarkGreeted(id, existing.SessionId);
+            Log?.Invoke($"{id} restarted their join; session {existing.SessionId}");
+            SendSnapshot(existing);
+            return;
+        }
+
         var tuning = id == LocalPlayerId ? _tuning : _tuning with { BiteWindowSeconds = _tuning.BiteWindowSeconds + BiteSlackSeconds };
         var player = new Player(id, new FishingSession(_roster, tuning, _rng)) { LastMoveAt = _now };
         if (Bank != null) { player.X = Bank.StartX(id); player.Z = LakeBank.Z; }
+        player.Nonce = hello.ClientNonce;
+        player.SessionId = NewSessionId(0);
+        _gate.MarkGreeted(id, player.SessionId);
         _players[id] = player;
+        SendSnapshot(player);
+        Broadcast(new PlayerMoved(id, player.X, player.Y, player.Z, player.Yaw, player.Animation), Delivery.Reliable, except: id);
+    }
 
-        Send(id, new Welcome(ProtocolLimits.ProtocolVersion), Delivery.Reliable);
+    /// <summary>Welcome, then everything a joiner needs to draw the lobby as it is now.</summary>
+    private void SendSnapshot(Player player)
+    {
+        var id = player.Id;
+        Send(id, new Welcome(ProtocolLimits.ProtocolVersion, player.SessionId, player.Nonce), Delivery.Reliable);
         Send(id, Sync(), Delivery.Reliable);
         foreach (var e in World.SpotEvents) Send(id, ToMessage(e), Delivery.Reliable);
         foreach (var other in _players.Values.Where(o => o.Id != id))
@@ -220,8 +270,18 @@ public sealed class GameHost
             Send(id, new PlayerMoved(other.Id, other.X, other.Y, other.Z, other.Yaw, other.Animation), Delivery.Reliable);
             if (other.Session.State != FishingState.Idle) Send(id, LineOf(other), Delivery.Reliable);
         }
-        Broadcast(new PlayerMoved(id, player.X, player.Y, player.Z, player.Yaw, player.Animation), Delivery.Reliable, except: id);
     }
+
+    /// <summary>A fresh random non-zero id that differs from the one it replaces. Not drawn from the game's seeded RNG.</summary>
+    private static uint NewSessionId(uint previous)
+    {
+        uint id;
+        do id = (uint)RandomNumberGenerator.GetInt32(1, int.MaxValue); while (id == previous);
+        return id;
+    }
+
+    private static bool IsActiveCast(Player p, uint castId) =>
+        castId != 0 && castId == p.CastId && p.Session.State != FishingState.Idle;
 
     private void Move(Player p, MoveState m)
     {
@@ -250,6 +310,9 @@ public sealed class GameHost
 
     private void Cast(Player p, CastRequest m)
     {
+        // Ids only go up. One already seen (a replay, a duplicate, a reordered old request) never touches the line.
+        if (m.CastId <= p.LastCastId) { Reject(p, MessageType.CastRequest, RejectCode.Duplicate); return; }
+        p.LastCastId = m.CastId;
         if (p.Session.State != FishingState.Idle) { Reject(p, MessageType.CastRequest, RejectCode.Busy); return; }
         if (!Baits.All.Contains(m.BaitId)) { Reject(p, MessageType.CastRequest, RejectCode.UnknownBait); return; }
 
@@ -262,6 +325,7 @@ public sealed class GameHost
         p.MoveDirty = true;
         p.LandX = x; p.LandZ = z;
         p.Reeling = false;
+        p.CastId = m.CastId;
         var conditions = World.ConditionsAt(UtcNow(), water.Type, m.BaitId, WorldMap.SpotsAt(x, z), x, z);
         _events.Clear();
         p.Session.Cast(m.Power, conditions, _events);
@@ -291,10 +355,10 @@ public sealed class GameHost
         {
             if (e.Kind is FishingEventKind.Landed or FishingEventKind.TooEarly) p.WaitSeconds = 0;
             if (e.Kind == FishingEventKind.Bite && _tuning.BiteClues && e.Fish != null)
-                Broadcast(new BiteSignal(p.Id, FishingSession.TugFor(e.Fish), (float)p.WaitSeconds), Delivery.Reliable);
+                Broadcast(new BiteSignal(p.Id, FishingSession.TugFor(e.Fish), (float)p.WaitSeconds, p.CastId), Delivery.Reliable);
             string fish = e.Kind == FishingEventKind.Bite || (_tuning.BiteClues && e.Kind != FishingEventKind.Caught)
                 ? "" : e.Fish?.Id ?? "";
-            Broadcast(new FishingNews(p.Id, e.Kind, fish, (float)e.SizeCm), Delivery.Reliable);
+            Broadcast(new FishingNews(p.Id, e.Kind, fish, (float)e.SizeCm, p.CastId), Delivery.Reliable);
         }
     }
 
@@ -308,8 +372,13 @@ public sealed class GameHost
         Broadcast(LineOf(p), force || changed ? Delivery.Reliable : Delivery.Unreliable);
     }
 
-    private static LineUpdate LineOf(Player p) => new(p.Id, p.Session.State, p.LandX, p.LandZ,
-        (float)p.Session.Tension, (float)p.Session.Progress, p.Session.FishThrashing, p.Session.FishWindingUp);
+    private LineUpdate LineOf(Player p)
+    {
+        uint seq = _lineSeq.GetValueOrDefault(p.Id) + 1;
+        _lineSeq[p.Id] = seq;
+        return new LineUpdate(p.Id, p.Session.State, p.LandX, p.LandZ, (float)p.Session.Tension,
+            (float)p.Session.Progress, p.Session.FishThrashing, p.Session.FishWindingUp, p.CastId, seq);
+    }
 
     private WorldSync Sync() => new(World.TotalHours, (float)World.TimeOfDayHours, World.Weather, World.AfterRain,
         World.SeasonOverride, World.TideOverride, World.MoonOverride);

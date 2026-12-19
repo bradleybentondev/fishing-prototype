@@ -26,7 +26,11 @@ public interface IClientMessage
     MessageType Type { get; }
 }
 
-public sealed record Hello(ushort ProtocolVersion, string BuildId, ulong ContentPackHash) : IClientMessage
+/// <summary>
+/// ClientNonce is a fresh non-zero random number per join attempt. Retries of one attempt reuse it; the host
+/// echoes it in Welcome, so a Welcome from an earlier attempt can't be mistaken for this one.
+/// </summary>
+public sealed record Hello(ushort ProtocolVersion, string BuildId, ulong ContentPackHash, uint ClientNonce) : IClientMessage
 { public MessageType Type => MessageType.Hello; }
 
 public sealed record MoveState(float X, float Y, float Z, float Yaw, ushort AnimationId) : IClientMessage
@@ -41,18 +45,22 @@ public sealed record ChatMessage(string Text) : IClientMessage
 public sealed record CosmeticLoadout(IReadOnlyList<ushort> CosmeticIds) : IClientMessage
 { public MessageType Type => MessageType.CosmeticLoadout; }
 
-/// <summary>Power is 0 to 1. The host checks the landing point and rolls the catch.</summary>
-public sealed record CastRequest(float Yaw, float Power, string BaitId) : IClientMessage
+/// <summary>
+/// Power is 0 to 1. The host checks the landing point and rolls the catch. CastId counts up from 1 within a
+/// session; the host refuses an id it has already seen from that player.
+/// </summary>
+public sealed record CastRequest(float Yaw, float Power, string BaitId, uint CastId) : IClientMessage
 { public MessageType Type => MessageType.CastRequest; }
 
-public sealed record HookSet : IClientMessage
+/// <summary>Applies only to the cast named by CastId. Anything else is stale and ignored.</summary>
+public sealed record HookSet(uint CastId) : IClientMessage
 { public MessageType Type => MessageType.HookSet; }
 
 /// <summary>Strength is clamped to 0 to 1 on decode.</summary>
-public sealed record ReelInput(float Strength) : IClientMessage
+public sealed record ReelInput(uint CastId, float Strength) : IClientMessage
 { public MessageType Type => MessageType.ReelInput; }
 
-public sealed record CancelCast : IClientMessage
+public sealed record CancelCast(uint CastId) : IClientMessage
 { public MessageType Type => MessageType.CancelCast; }
 
 public sealed record ScoutRequest(ushort SpotId) : IClientMessage

@@ -149,7 +149,7 @@ public partial class SteamSpike : Control
 
         if (owner == SteamUser.GetSteamID()) { BecomeHost("joined as owner"); return; }
         _isHost = false;
-        SendToHost(new Hello(ProtocolLimits.ProtocolVersion, "spike", 0));
+        SendToHost(new Hello(ProtocolLimits.ProtocolVersion, "spike", 0, 1));
         SendToHost(new ChatMessage("hello from the spike"));
         Log("Sent Hello and a chat message to the host.");
     }
@@ -214,7 +214,7 @@ public partial class SteamSpike : Control
         switch (result.Verdict)
         {
             case GateVerdict.Accepted when result.Message is Hello hello:
-                _gate.MarkGreeted(packet.From);
+                _gate.MarkGreeted(packet.From, 0); // the spike sends no session ids
                 Pass("P2P to host", $"Hello from {who}, protocol v{hello.ProtocolVersion}");
                 break;
             case GateVerdict.Accepted when result.Message is ChatMessage chat:
