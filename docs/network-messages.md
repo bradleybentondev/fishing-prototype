@@ -38,7 +38,7 @@ is what proves a packet belongs to this join. `Hello` has no session field, beca
 | `ChatMessage` | text | 1/s, burst 5 | ≤ 200 chars, valid UTF-8, control chars stripped, then the host's word filter masks blocked words (see "Chat filter") and the host broadcasts `ChatLine` to everyone. Receivers apply their own blocks, mutes and filter |
 | `CosmeticLoadout` | list of cosmetic ids | 1 per 2 s | Every id known; count ≤ slot count. Ownership can't be verified (saves are local), which is accepted: rewards are cosmetic only |
 | `CastRequest` | aim direction, power, bait id, cast id | 1/s | Cast id is above every cast id this player sent this session (else `Duplicate`); not already casting; power in 0–1; landing point is water within max range of the host's copy of the player position; bait id known. The host then rolls the catch with `FishOdds.Roll` |
-| `HookSet` | cast id | 4/s | Cast id is the player's current cast and its line is out (else `Stale`); a bite is active; arrival time inside the bite window plus latency slack (host clock) |
+| `HookSet` | cast id, choice (0 timed, 1 Gentle, 2 Firm) | 4/s | Cast id is the player's current cast and its line is out (else `Stale`, or `TooLate` once when that cast's bite just expired); a bite is active; arrival time inside the bite window plus latency slack (host clock); the choice matches the pending fish (else `FishingNews(WrongHookset)` with no fish id) |
 | `ReelInput` | cast id, reel strength 0–1 | 20/s | Cast id is the player's current cast (else dropped silently: it streams); a catch minigame is active for this player; value clamped. The host decides success |
 | `CancelCast` | cast id | 2/s | Cast id is the player's current cast and its line is out (else `Stale`) |
 | `ChumThrow` | facing, chum tier | 1 per 30 s | Player is idle; the point a half-power cast would land is water within max range of the host's copy of the player position; tier is common, uncommon or rare. Ownership can't be verified (saves are local), which is accepted: chum only raises odds, for everyone fishing the slick. The host creates the slick and sends it to all players |
@@ -66,7 +66,7 @@ and decode them without ever throwing, so a modded host can't crash its players.
 | `LineUpdate` | player id, state, landing x/z, tension, progress, thrashing, winding up, cast id, seq | To everyone: at once when the line's state changes, otherwise 15/s while a line is out | Reliable on change, unreliable otherwise |
 | `FishingNews` | player id, event, fish id, size, cast id | To everyone, for each event on a line (cast, landed, bite, hooked, caught, snapped...) | Reliable |
 | `BiteSignal` | player id, tug, seconds waited, cast id | To everyone, when a bite clue is on | Reliable |
-| `ActionRejected` | message type, code (busy, unknown bait, lands on land, hello first, stale, duplicate, not allowed) | To the sender of a refused intent | Reliable |
+| `ActionRejected` | message type, code (busy, unknown bait, lands on land, hello first, stale, duplicate, not allowed, too late) | To the sender of a refused intent | Reliable |
 | `PlayerCorrection` | position | To a player whose move was refused; the client snaps back | Reliable |
 | `Kicked` | reason text (≤ 100 chars), banned flag | Only to the removed player, just before the host drops them (kick, vote, ban), and once to a banned Steam ID that says `Hello` again. The client sets `RemovedReason`, ignores the host from then on and sends nothing | Reliable |
 
@@ -130,7 +130,7 @@ Public rooms are closed (`LobbyDiscovery.PublicRoomsEnabled = false`) until the 
 
 Rules the host keeps:
 
-- **A bite never names the fish.** `FishingNews` for a bite carries no fish id, so a modified client can't see what's on the line before hooking it. The id arrives with `Hooked`.
+- **A bite never names the fish.** `FishingNews` for a bite carries no fish id, so a modified client can't see what's on the line before hooking it. The id arrives with `Hooked`. Nor do `Missed`, `WrongHookset` or `TooEarly`, so a failed hook can't be used to learn the species. With bite clues on (the Steam lake) every event before `Caught` carries no id.
 - **The fight is the host's.** Clients send only whether the reel is held (`ReelInput`, repeated 12/s while fighting). A reel input older than 0.5 s counts as released, so a client that stops sending doesn't keep reeling.
 - **Bite window slack.** The host adds 0.25 s to the bite window for remote players (they see the bite late and their hook arrives late). With 150 ms and 300 ms round trips a bot reacting in 0.2 s still landed 40 of 40 fish in tests. A purely local game uses no slack.
 - **Casts are measured from the host's copy of the player.** The client sends any queued position, reliably, just before a cast or chum throw.

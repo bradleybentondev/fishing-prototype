@@ -344,6 +344,11 @@ public partial class Lake : Node3D
         {
             if (m.For == MessageType.VoteKick && m.Code == RejectCode.NotAllowed)
                 Notice("You can't vote to remove that player");
+            else if (m.For == MessageType.HookSet)
+            {
+                // A stale repeat after the line already ended says nothing new; a late hook says why it failed.
+                if (HookFeedback.Refused(m) is { } late) Notice(late);
+            }
             else Message(client.Id, $"Request refused · {m.Code}");
         };
         client.PlayerLeft += Forget;
@@ -397,12 +402,15 @@ public partial class Lake : Node3D
         if (id == LocalId && e.Kind is (FishingEventKind.Landed or FishingEventKind.TooEarly)) landedAt = clock;
         if (e.Kind == FishingEventKind.Caught && e.Fish != null)
         {
-            var clue = signals.TryGetValue(id, out var s) ? $" · {s.Tug} tug after {s.Seconds:0.0}s" : "";
+            var clue = signals.TryGetValue(id, out var s) ? $" · {FishingSession.DisplayName(s.Tug)} tug after {s.Seconds:0.0}s" : "";
             Message(id, $"caught {e.Fish.Name} · {e.SizeCm:0.0} cm{clue}");
         }
-        if (e.Kind is FishingEventKind.Missed or FishingEventKind.GotAway or FishingEventKind.LineSnapped
-            or FishingEventKind.TooEarly or FishingEventKind.NothingBiting)
+        if (e.Kind is FishingEventKind.Missed or FishingEventKind.WrongHookset or FishingEventKind.GotAway
+            or FishingEventKind.LineSnapped or FishingEventKind.TooEarly or FishingEventKind.NothingBiting)
             Message(id, $"Fishing ended · {e.Kind}");
+        if (id == LocalId && e.Kind is (FishingEventKind.Missed or FishingEventKind.WrongHookset or FishingEventKind.Cancelled)
+            && HookFeedback.Ended(e.Kind, signals.GetValueOrDefault(id)) is { } why)
+            Notice(why);
     }
 
     // Steam's highest ping to the other PCs in the room, refreshed once a second, for the F1 report.

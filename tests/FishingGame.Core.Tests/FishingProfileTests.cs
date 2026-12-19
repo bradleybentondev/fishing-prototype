@@ -177,7 +177,12 @@ public class FishingProfileTests
             Assert.Equal(0, s.Tension);
             s.Cancel(events);
         }
-        else Assert.Equal(FishingEventKind.Missed, events.Last().Kind);
+        else
+        {
+            var miss = events.Last();
+            Assert.Equal(FishingEventKind.WrongHookset, miss.Kind);
+            Assert.Null(miss.Fish); // a wrong answer never names the species
+        }
         s.Tick(2, true, events);
         Assert.Equal(FishingState.Idle, s.State);
         Assert.DoesNotContain(events, e => e.Kind == FishingEventKind.Caught);

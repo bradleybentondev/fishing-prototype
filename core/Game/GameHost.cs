@@ -37,6 +37,8 @@ public sealed partial class GameHost
         public uint LastCastId;
         /// <summary>The cast the line belongs to. Hook, reel and cancel only count when they name it and the line is out.</summary>
         public uint CastId;
+        /// <summary>True when the current cast ended because its bite expired, so a hook still naming it arrived too late.</summary>
+        public bool BiteExpired;
     }
 
     /// <summary>How long a ReelInput stays valid. A client that stops sending stops reeling.</summary>
@@ -191,7 +193,14 @@ public sealed partial class GameHost
             case MoveState m: Move(p, m); break;
             case CastRequest m: Cast(p, m); break;
             case HookSet m:
-                if (!IsActiveCast(p, m.CastId)) { Reject(p, MessageType.HookSet, RejectCode.Stale); break; }
+                if (!IsActiveCast(p, m.CastId))
+                {
+                    // Only the first hook after an expired bite is "too late"; repeats and anything else are stale.
+                    bool late = m.CastId != 0 && m.CastId == p.CastId && p.BiteExpired;
+                    p.BiteExpired = false;
+                    Reject(p, MessageType.HookSet, late ? RejectCode.TooLate : RejectCode.Stale);
+                    break;
+                }
                 _events.Clear();
                 p.Session.PressHook(_events, m.Choice);
                 Announce(p, _events);
@@ -364,6 +373,7 @@ public sealed partial class GameHost
         p.LandX = x; p.LandZ = z;
         p.Reeling = false;
         p.CastId = m.CastId;
+        p.BiteExpired = false;
         var conditions = World.ConditionsAt(UtcNow(), water.Type, m.BaitId, WorldMap.SpotsAt(x, z), x, z);
         _events.Clear();
         p.Session.Cast(m.Power, conditions, _events);
@@ -386,12 +396,16 @@ public sealed partial class GameHost
         Send(p.Id, new ActionRejected(type, code), Delivery.Reliable);
     }
 
-    /// <summary>Tells everyone what happened on a line. A bite never names the fish: that's for the hook to reveal.</summary>
+    /// <summary>
+    /// Tells everyone what happened on a line. A bite never names the fish: that's for the hook to reveal. Nor does
+    /// anything that ends a line before a correct hook (an expired bite, a wrong hookset, a spooked wait).
+    /// </summary>
     private void Announce(Player p, List<FishingEvent> events)
     {
         foreach (var e in events)
         {
             if (e.Kind is FishingEventKind.Landed or FishingEventKind.TooEarly) p.WaitSeconds = 0;
+            if (e.Kind == FishingEventKind.Missed) p.BiteExpired = true;
             if (e.Kind == FishingEventKind.Bite && e.Fish is { } target)
             {
                 var profile = target.Profile;
@@ -399,8 +413,9 @@ public sealed partial class GameHost
                     Broadcast(new BiteSignal(p.Id, FishingSession.TugFor(target), (float)p.WaitSeconds,
                         p.CastId, profile.RequiresChoice, profile.Tension), Delivery.Reliable);
             }
-            string fish = e.Kind == FishingEventKind.Bite || (_tuning.BiteClues && e.Kind != FishingEventKind.Caught)
-                ? "" : e.Fish?.Id ?? "";
+            bool unhooked = e.Kind is FishingEventKind.Bite or FishingEventKind.Missed or FishingEventKind.WrongHookset
+                or FishingEventKind.TooEarly;
+            string fish = unhooked || (_tuning.BiteClues && e.Kind != FishingEventKind.Caught) ? "" : e.Fish?.Id ?? "";
             Broadcast(new FishingNews(p.Id, e.Kind, fish, (float)e.SizeCm, p.CastId), Delivery.Reliable);
         }
     }

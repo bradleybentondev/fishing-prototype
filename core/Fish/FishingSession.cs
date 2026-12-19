@@ -2,7 +2,8 @@ namespace FishingGame.Core.Fish;
 
 public enum FishingState { Idle, Casting, Waiting, Biting, Reeling, AutoReeling }
 
-public enum FishingEventKind { Cast, Landed, Bite, TooEarly, Hooked, Missed, NothingBiting, Caught, LineSnapped, GotAway, Cancelled }
+/// <summary>Wire values: never renumber, add at the end. Missed is a bite that expired; WrongHookset is a hook with the wrong choice.</summary>
+public enum FishingEventKind { Cast, Landed, Bite, TooEarly, Hooked, Missed, NothingBiting, Caught, LineSnapped, GotAway, Cancelled, WrongHookset }
 
 public sealed record FishingEvent(FishingEventKind Kind, FishDefinition? Fish = null, double SizeCm = 0);
 
@@ -70,8 +71,9 @@ public sealed class FishingSession(ICatchRoller roller, FishingTuning tuning, Ra
             case FishingState.Biting:
                 if (_pendingFish!.Profile.Hookset != choice)
                 {
+                    // Names no fish: a wrong answer must not reveal what was on the line.
                     Clear();
-                    events.Add(new(FishingEventKind.Missed));
+                    events.Add(new(FishingEventKind.WrongHookset));
                     break;
                 }
                 HookedFish = _pendingFish;
@@ -215,8 +217,14 @@ public sealed class FishingSession(ICatchRoller roller, FishingTuning tuning, Ra
     /// <summary>The tug a bite shows: the profile's, or by maximum size when it names none.</summary>
     public static TugClass TugOf(FishDefinition fish) => fish.Profile.Tug ?? DefaultTug(fish);
 
-    /// <summary>The tug's wire name, as BiteSignal carries it.</summary>
+    /// <summary>The tug's wire name, as BiteSignal carries it. Heavy stays "Heavy" on the wire; players see it as Ferocious.</summary>
     public static string TugFor(FishDefinition fish) => TugOf(fish).ToString();
+
+    /// <summary>What players read for a tug. The heaviest tug is presented as Ferocious.</summary>
+    public static string DisplayName(TugClass tug) => tug == TugClass.Heavy ? "Ferocious" : tug.ToString();
+
+    /// <summary>The display name for a BiteSignal's wire tug. Unknown names pass through unchanged.</summary>
+    public static string DisplayName(string wireTug) => Enum.TryParse<TugClass>(wireTug, out var t) ? DisplayName(t) : wireTug;
 
     /// <summary>
     /// The range a bite-clue wait is drawn from, before chum. Fish without an authored profile get a

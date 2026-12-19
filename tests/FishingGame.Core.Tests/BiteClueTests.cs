@@ -14,6 +14,9 @@ public class BiteClueTests
 
     private static readonly string[] SpringLake = ["yellow_perch", "walleye", "largemouth_bass", "northern_pike", "lake_trout"];
 
+    /// <summary>#24: ferocious (Heavy) fish whose hookset is a per-species preference players discover.</summary>
+    private static readonly string[] Ferocious = ["muskellunge", "lake_sturgeon"];
+
     private static readonly FishingTuning Clues = new() { BiteClues = true };
 
     private static FishDefinition Get(string id) => Roster.Single(f => f.Id == id);
@@ -100,7 +103,7 @@ public class BiteClueTests
     public void Fish_without_a_profile_keep_the_size_based_clue()
     {
         var unauthored = Roster.Where(f => f.Profile.Tug is null).ToList();
-        Assert.Equal(Roster.Count - SpringLake.Length, unauthored.Count);
+        Assert.Equal(Roster.Count - SpringLake.Length - Ferocious.Length, unauthored.Count);
         foreach (var f in unauthored)
         {
             var expected = f.SizeCm.Max switch { <= 40 => TugClass.Light, <= 85 => TugClass.Strong, _ => TugClass.Heavy };

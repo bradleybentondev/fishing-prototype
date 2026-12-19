@@ -1,4 +1,5 @@
 using FishingGame.Core.Fish;
+using FishingGame.Core.Game;
 using FishingGame.Core.Net;
 using Godot;
 
@@ -10,10 +11,6 @@ internal static class HookInput
         signal is not { RequiresChoice: true } ? HookChoice.Timed :
         Input.IsKeyPressed(Key.Shift) ? HookChoice.Firm : HookChoice.Gentle;
 
-    public static string Prompt(BiteSignal? signal) => signal switch
-    {
-        null => "!",
-        { RequiresChoice: true } => $"{signal.Tug} tug! Space: Gentle | Shift+Space: Firm",
-        _ => $"{signal.Tug} tug! Press Space"
-    };
+    /// <summary>Heavy arrives on the wire and shows as Ferocious. See HookFeedback.</summary>
+    public static string Prompt(BiteSignal? signal) => HookFeedback.Prompt(signal);
 }
