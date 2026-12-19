@@ -127,7 +127,19 @@ public partial class Lake : Node3D
         finder.Changed += RebuildBrowser;
         room.StateChanged += state => Busy(state is LobbyState.Creating or LobbyState.Joining);
         room.Failed += reason => { if (session != null) Leave(reason); else status.Text = reason; };
+        // A3 host handoff: when the owner leaves, Steam picks a new owner and every client follows it. HostLeft is now
+        // only raised when nobody owns the lobby any more.
+        room.MigrateHost = true;
         room.HostLeft += Leave;
+        room.OwnerChanged += newOwner =>
+        {
+            if (session == null) return;
+            var bans = LobbyMetadata.DecodeBans(steam.GetData(room.LobbyId, LobbyMetadata.Bans));
+            session.HandOff(newOwner, bans, room.Members);
+            // HandOff already loaded the bans; the new owner only has to keep the metadata in step from now on.
+            if (session.Hosting) StartModeration(steam, room, room.LobbyId, session, loadBans: false);
+            status.Text = session.Hosting ? "The host left · you are hosting now" : "The host left · reconnecting to " + NameFor(newOwner);
+        };
         // A banned Steam ID that Steam lets back in is still given a Hello slot: the host answers it with Kicked(banned)
         // and removes it, so the player learns why. It never gets a seat, so it is never in Others and never drawn.
         room.MemberJoined += id => { names[id] = Resolve(id); session?.AddMember(id); };
@@ -344,10 +356,11 @@ public partial class Lake : Node3D
     }
 
     /// <summary>The owner keeps the ban list in lobby metadata, so it survives a host handoff and a restart.</summary>
-    private void StartModeration(SteamLobbyPlatform steam, LobbyLifecycle room, ulong lobbyId, LakeSession lake)
+    private void StartModeration(SteamLobbyPlatform steam, LobbyLifecycle room, ulong lobbyId, LakeSession lake,
+        bool loadBans = true)
     {
         // Before the lobby's members are added, so a banned ID that is already in the lobby is refused from the start.
-        lake.LoadBans(LobbyMetadata.DecodeBans(steam.GetData(lobbyId, LobbyMetadata.Bans)));
+        if (loadBans) lake.LoadBans(LobbyMetadata.DecodeBans(steam.GetData(lobbyId, LobbyMetadata.Bans)));
         lake.BansChanged += bans =>
         {
             if (room.Hosting) steam.SetData(lobbyId, LobbyMetadata.Bans, LobbyMetadata.EncodeBans(bans));
