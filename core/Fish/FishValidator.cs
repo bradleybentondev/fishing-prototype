@@ -19,6 +19,10 @@ public static partial class FishValidator
     public const double MinorMin = 0.8;
     public const double MinorMax = 1.25;
 
+    /// <summary>An authored bite wait must span at least this many seconds, so it stays a clue and not a fingerprint.</summary>
+    public const double MinWaitSpreadSeconds = 1;
+    public const double MaxWaitSeconds = 60;
+
     [GeneratedRegex("^[a-z][a-z0-9_]{1,47}$")]
     private static partial Regex IdPattern();
 
@@ -72,6 +76,17 @@ public static partial class FishValidator
         if (!(f.SizeCm.Min > 0) || f.SizeCm.Max < f.SizeCm.Min)
             Err("sizeCm needs 0 < min <= max");
         if (f.SellValue < 0) Err("sellValue is negative");
+
+        if (f.Bite is { } bite)
+        {
+            if (!Enum.IsDefined(bite.Tug)) Err("bite.tug must be light, strong or heavy");
+            var w = bite.WaitSeconds;
+            if (w is null) Err("bite.waitSeconds is missing");
+            else if (!(w.Min > 0) || !(w.Max >= w.Min) || w.Max > MaxWaitSeconds)
+                Err($"bite.waitSeconds needs 0 < min <= max <= {MaxWaitSeconds}");
+            else if (w.Max - w.Min < MinWaitSpreadSeconds)
+                Err($"bite.waitSeconds spans {w.Max - w.Min}s; make it at least {MinWaitSpreadSeconds}s so the wait stays a clue");
+        }
 
         return errors;
     }
