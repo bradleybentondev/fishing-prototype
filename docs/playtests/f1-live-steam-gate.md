@@ -55,10 +55,12 @@ Run these once, in either role. Each row names the issue it signs off; close tha
 | A catch made right before a leave counts once, on both PCs | #4 | | |
 | Host kicks the guest: the guest sees why and can rejoin | #15 | | |
 | Host bans the guest: the guest can't rejoin that lake (bans live on the lobby, so a new lake starts clean) | #15 | | |
-| Mute and block hide the other player's chat; Report opens their Steam profile | #15 | | |
+| Mute hides the other player's chat; Report opens their Steam profile | #15 | | |
+| **Block persistence:** run twice, once with the host blocking and once with a guest blocking. The target sends a chat message; block them and check their name and chat are hidden. Fully quit and relaunch the blocking client, reconnect to the same group, and have the target send a new message. Pass when the name and the new chat stay hidden in both runs without blocking again | #15 | | |
 | Public is greyed out in the host options | #15 | | |
-| Vote kick (needs a third player; skip and say so if there isn't one) | #15 | | |
+| **Vote kick:** with three players, one guest votes to kick the other guest; the target stays connected and can still act. The host then votes against the same target within 2 minutes; the target is removed. Pass when both outcomes are seen in that order. Without three players, mark Pending | #15 | | |
 | After a host handoff: the player list, names and any bans carry over, and the new host can keep fishing and press F3 | #16 | | |
+| **Ban persistence after handoff:** with three Steam accounts in one lobby, the original host bans the third account and its first rejoin is rejected. The original host leaves and the remaining guest becomes host. The banned account tries to rejoin the same lobby. Pass when the new host is confirmed and the rejoin is rejected. Without a third account, mark Pending | #16 | | |
 
 ## Species coverage
 
