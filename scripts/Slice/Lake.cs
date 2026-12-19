@@ -4,6 +4,8 @@ using FishingGame.Core.Game;
 using FishingGame.Core.World;
 using FishingGame.Core.Fish;
 using FishingGame.Core.Net;
+using FishingGame.Core.Progression;
+using FishingGame.Core.Social;
 using FishingGame.Data;
 using FishingGame.Net;
 using Godot;
@@ -27,17 +29,25 @@ public partial class Lake : Node3D
         public readonly List<StandardMaterial3D> Tinted = [];
         public int Seat = -1;
         public string Label = "";
+        public bool Hidden;
     }
 
-    /// <summary>One line of the player list. Actions is where per-player buttons (block, mute, report, kick) go.</summary>
+    /// <summary>One line of the player list. Actions holds the per-player buttons; HostActions only shows while hosting.</summary>
     private sealed class PlayerRow
     {
-        public HBoxContainer Row = null!, Actions = null!;
+        public HBoxContainer Row = null!, Actions = null!, HostActions = null!;
         public ColorRect Swatch = null!;
         public Label Name = null!, Catches = null!;
+        public Button Mute = null!, Block = null!;
         public int Seat = -1, Count = -1;
         public string Text = "";
+        public bool Muted, Blocked;
     }
+
+    /// <summary>What the world shows in place of a blocked player's Steam name.</summary>
+    private const string BlockedName = "Blocked player";
+    private const string HostRemovedReason = "Removed by host";
+    private static readonly Color HiddenTint = new(1, 1, 1, .45f);
 
     private static readonly string[] SeatColors =
     [
@@ -53,6 +63,10 @@ public partial class Lake : Node3D
     private LobbyLifecycle? lobby;
     private LobbyBrowser? browser;
     private LakeSession? session, smokeGuest;
+    private ChatFilter chatFilter = ChatFilter.Empty;
+    private SocialFilter social = new();
+    private readonly ConfirmationDialog confirm = new();
+    private Action? pendingConfirm;
     private IReadOnlyList<FishDefinition> roster = [];
     private readonly Dictionary<ulong, BiteSignal> signals = [];
     private readonly Dictionary<ulong, int> catches = [];
@@ -84,7 +98,12 @@ public partial class Lake : Node3D
         BuildLake();
         BuildUi();
         roster = FishDatabase.LoadAll();
+        chatFilter = ChatWords.Load();
         offline = OS.GetCmdlineUserArgs().Contains("--lake-smoke");
+        // The smoke test never touches the player's real block list.
+        social = offline ? new SocialFilter() : SocialFilter.Load(ProjectSettings.GlobalizePath("user://blocks.json"));
+        if (social.Status is LoadStatus.RecoveredFromCorrupt or LoadStatus.TooNew)
+            GD.PushWarning($"Block list could not be read ({social.Status}); starting with an empty list");
         if (offline)
         {
             // The two-seat room: the host and one guest on a private loopback network.
@@ -92,7 +111,7 @@ public partial class Lake : Node3D
             StartSession(hub.Connect(1), 1, 2);
             if (session == null) { GetTree().Quit(1); return; }
             session.AddMember(2);
-            smokeGuest = new LakeSession(hub.Connect(2), 1, roster, new Random(2));
+            smokeGuest = new LakeSession(hub.Connect(2), 1, roster, new Random(2), chatFilter: chatFilter);
             return;
         }
         if (!SteamBootstrap.Start(out var error)) { status.Text = error; return; }
@@ -109,6 +128,8 @@ public partial class Lake : Node3D
         room.StateChanged += state => Busy(state is LobbyState.Creating or LobbyState.Joining);
         room.Failed += reason => { if (session != null) Leave(reason); else status.Text = reason; };
         room.HostLeft += Leave;
+        // A banned Steam ID that Steam lets back in is still given a Hello slot: the host answers it with Kicked(banned)
+        // and removes it, so the player learns why. It never gets a seat, so it is never in Others and never drawn.
         room.MemberJoined += id => { names[id] = Resolve(id); session?.AddMember(id); };
         room.MemberLeft += (id, _) =>
         {
@@ -122,6 +143,7 @@ public partial class Lake : Node3D
             names[local] = Resolve(local);
             if (!hosting) status.Text = "Waiting for host…";
             StartSession(transport, hosting ? local : room.OwnerId, ProtocolLimits.MaxPlayers);
+            if (hosting && session != null) StartModeration(steam, room, id, session);
         };
         create.Pressed += () =>
             room.Create(ProtocolLimits.MaxPlayers, VisibilityChoices[Math.Max(0, visibility.Selected)], hostNoSpoilers.ButtonPressed);
@@ -221,6 +243,27 @@ public partial class Lake : Node3D
         players.AddChild(playersTitle);
         players.AddChild(playerRows);
         playersPanel.Visible = false;
+
+        AddChild(confirm);
+        confirm.DialogAutowrap = true;
+        confirm.MinSize = new Vector2I(380, 0);
+        confirm.Confirmed += () =>
+        {
+            var action = pendingConfirm;
+            pendingConfirm = null;
+            action?.Invoke();
+        };
+        confirm.Canceled += () => pendingConfirm = null;
+    }
+
+    /// <summary>Asks first; the action runs only on OK. While the dialog is open the lake ignores gameplay keys.</summary>
+    private void Ask(string title, string text, string okText, Action action)
+    {
+        pendingConfirm = action;
+        confirm.Title = title;
+        confirm.DialogText = text;
+        confirm.OkButtonText = okText;
+        confirm.PopupCentered();
     }
 
     private void Busy(bool value)
@@ -274,14 +317,20 @@ public partial class Lake : Node3D
     {
         if (roster.Count == 0) { Leave("Missing fish data"); return; }
         if (net != null) net.Channel = (int)(lobby!.LobbyId & 0x7fffffff);
-        session = new LakeSession(transport, ownerId, roster, offline ? new Random(31) : new Random(), maxPlayers);
+        session = new LakeSession(transport, ownerId, roster, offline ? new Random(31) : new Random(), maxPlayers, chatFilter);
         var client = session.Client;
+        client.Social = social;
         names[client.Id] = Resolve(client.Id);
         client.ChatReceived += m => Message(m.PlayerId, m.Text);
         client.BiteReceived += m => signals[m.PlayerId] = m;
         client.OwnNews += e => News(client.Id, e);
         client.OtherNews += News;
-        client.Refused += m => Message(client.Id, $"Request refused · {m.Code}");
+        client.Refused += m =>
+        {
+            if (m.For == MessageType.VoteKick && m.Code == RejectCode.NotAllowed)
+                Notice("You can't vote to remove that player");
+            else Message(client.Id, $"Request refused · {m.Code}");
+        };
         client.PlayerLeft += Forget;
     }
 
@@ -292,6 +341,17 @@ public partial class Lake : Node3D
         signals.Remove(id);
         names.Remove(id);
         RemoveView(id);
+    }
+
+    /// <summary>The owner keeps the ban list in lobby metadata, so it survives a host handoff and a restart.</summary>
+    private void StartModeration(SteamLobbyPlatform steam, LobbyLifecycle room, ulong lobbyId, LakeSession lake)
+    {
+        // Before the lobby's members are added, so a banned ID that is already in the lobby is refused from the start.
+        lake.LoadBans(LobbyMetadata.DecodeBans(steam.GetData(lobbyId, LobbyMetadata.Bans)));
+        lake.BansChanged += bans =>
+        {
+            if (room.Hosting) steam.SetData(lobbyId, LobbyMetadata.Bans, LobbyMetadata.EncodeBans(bans));
+        };
     }
 
     private string Resolve(ulong id)
@@ -319,7 +379,14 @@ public partial class Lake : Node3D
 
     private void Message(ulong id, string text)
     {
-        lines.Enqueue(NameFor(id) + " · " + text.ReplaceLineEndings(" "));
+        // Nothing from a blocked or muted player reaches the log, fishing news included.
+        if (id != LocalId && social.IsHidden(id)) return;
+        Notice(NameFor(id) + " · " + text);
+    }
+
+    private void Notice(string text)
+    {
+        lines.Enqueue(text.ReplaceLineEndings(" "));
         if (lines.Count > 4) lines.Dequeue();
         log.Text = string.Join("\n", lines);
     }
@@ -341,6 +408,8 @@ public partial class Lake : Node3D
         scratch.AddRange(views.Keys);
         foreach (var id in scratch) RemoveView(id);
         charging = previous = false;
+        confirm.Hide();
+        pendingConfirm = null;
         lines.Clear();
         log.Text = prompt.Text = "";
         status.Text = reason;
@@ -423,7 +492,7 @@ public partial class Lake : Node3D
     {
         var client = lake.Client;
         var me = client.Line;
-        bool typing = chat.HasFocus() || code.HasFocus();
+        bool typing = chat.HasFocus() || code.HasFocus() || confirm.Visible;
         bool held = Input.IsKeyPressed(Key.Space);
         bool press = held && !previous;
         previous = held;
@@ -489,7 +558,9 @@ public partial class Lake : Node3D
         if (seat >= 0 && seat != view.Seat) SetSeat(id, view, seat);
         int count = catches.GetValueOrDefault(id);
         var name = NameFor(id);
-        DrawRod(view, x - LakeBank.Center, line, name, count);
+        bool hidden = id != LocalId && social.IsHidden(id);
+        bool blocked = id != LocalId && social.IsBlocked(id);
+        DrawRod(view, x - LakeBank.Center, line, blocked ? BlockedName : name, count, hidden);
         UpdateRow(id, name, count);
     }
 
@@ -554,13 +625,18 @@ public partial class Lake : Node3D
         playersTitle.Text = $"Anglers {rows.Count}/{ProtocolLimits.MaxPlayers}";
     }
 
-    private void DrawRod(PlayerView view, float x, LineView a, string name, int count)
+    private void DrawRod(PlayerView view, float x, LineView a, string name, int count, bool hidden)
     {
         var thread = view.Thread;
         thread.ClearSurfaces();
         view.Body.Position = new Vector3(x, 0, 0);
         var label = (name.Length > 12 ? name[..11] + "…" : name) + " · " + count;
         if (label != view.Label) view.Name.Text = view.Label = label;
+        if (hidden != view.Hidden)
+        {
+            view.Hidden = hidden;
+            view.Name.Modulate = hidden ? HiddenTint : Colors.White;
+        }
         view.Float.Visible = a.State != FishingState.Idle;
         if (!view.Float.Visible) return;
         float z = (float)((a.LandZ - LakeBank.Z) * (a.State == FishingState.Reeling ? 1 - a.Progress : 1));
@@ -580,11 +656,13 @@ public partial class Lake : Node3D
             Name = new Label { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, CustomMinimumSize = new Vector2(150, 0), TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis },
             Catches = new Label { HorizontalAlignment = HorizontalAlignment.Right, CustomMinimumSize = new Vector2(34, 0) },
             Actions = new HBoxContainer(),
+            HostActions = new HBoxContainer { Visible = false },
         };
         row.Row.AddChild(row.Swatch);
         row.Row.AddChild(row.Name);
         row.Row.AddChild(row.Catches);
         row.Row.AddChild(row.Actions);
+        row.Row.AddChild(row.HostActions);
         playerRows.AddChild(row.Row);
         rows[id] = row;
         playersTitle.Text = $"Anglers {rows.Count}/{ProtocolLimits.MaxPlayers}";
@@ -592,22 +670,85 @@ public partial class Lake : Node3D
     }
 
     /// <summary>
-    /// Hook for per-player buttons. Add children to <paramref name="actions"/> (Block, Mute, Report, Kick);
-    /// the container sits at the end of the player's row and is freed with it.
+    /// Per-player buttons for every angler but yourself: Mute, Block, Report and Vote for everyone, and Kick and Ban
+    /// in HostActions, which shows only while this player is the host. Blocks and mutes are local; Report opens the
+    /// player's Steam profile; nothing but a vote or a host kick is ever sent to the host.
     /// </summary>
     protected virtual void OnPlayerRowAdded(ulong id, HBoxContainer actions)
     {
+        if (id == LocalId || !rows.TryGetValue(id, out var row)) return;
+        row.Mute = ActionButton(actions, "Mute", "Hide this player's chat until you quit");
+        row.Block = ActionButton(actions, "Block", "Hide this player everywhere, permanently");
+        var report = ActionButton(actions, "Report", "Open their Steam profile to report them");
+        var vote = ActionButton(actions, "Vote", "Vote to remove this player; more than half of the others must agree");
+        var kick = ActionButton(row.HostActions, "Kick", "Remove this player. They can rejoin");
+        var ban = ActionButton(row.HostActions, "Ban", "Remove this player for good");
+
+        row.Mute.Pressed += () =>
+        {
+            if (social.IsMuted(id)) social.Unmute(id);
+            else social.Mute(id);
+        };
+        row.Block.Pressed += () =>
+        {
+            if (social.IsBlocked(id)) { social.Unblock(id); return; }
+            Ask("Block player", $"Block {NameFor(id)}? You won't see their chat or name in any lake until you unblock them.",
+                "Block", () =>
+                {
+                    social.Block(id);
+                    if (social.SaveFailed) Notice("Couldn't save your block list; it applies until you quit");
+                });
+        };
+        report.Pressed += () => platform?.OpenProfile(id);
+        vote.Pressed += () =>
+        {
+            session?.Client.VoteKick(id);
+            Notice($"You voted to remove {NameFor(id)}");
+        };
+        kick.Pressed += () => Ask("Kick player", $"Remove {NameFor(id)} from this lake? They can rejoin.", "Kick",
+            () => RemovePlayer(id, ban: false));
+        ban.Pressed += () => Ask("Ban player", $"Ban {NameFor(id)}? They can't rejoin this lake.", "Ban",
+            () => RemovePlayer(id, ban: true));
+    }
+
+    private static Button ActionButton(Container parent, string text, string tooltip)
+    {
+        // Focus stays off so a click never takes Space (cast) away from the lake.
+        var button = new Button { Text = text, TooltipText = tooltip, FocusMode = Control.FocusModeEnum.None };
+        button.AddThemeFontSizeOverride(ThemeFontSizeName, 12);
+        parent.AddChild(button);
+        return button;
+    }
+
+    private static readonly StringName ThemeFontSizeName = "font_size";
+
+    private void RemovePlayer(ulong id, bool ban)
+    {
+        var name = NameFor(id);
+        if (session?.Kick(id, HostRemovedReason, ban) == true) Notice($"{(ban ? "Banned" : "Removed")} {name}");
     }
 
     private void UpdateRow(ulong id, string name, int count)
     {
         if (!rows.TryGetValue(id, out var row)) return;
-        var text = name + (id == LocalId ? " (you)" : "");
+        bool muted = id != LocalId && social.IsMuted(id), blocked = id != LocalId && social.IsBlocked(id);
+        var text = name + (id == LocalId ? " (you)" : blocked ? " (blocked)" : muted ? " (muted)" : "");
         if (text != row.Text)
         {
             row.Text = text;
             row.Name.Text = text;
         }
+        if (muted != row.Muted || blocked != row.Blocked)
+        {
+            row.Muted = muted;
+            row.Blocked = blocked;
+            // Grey the player, not the buttons: Unmute and Unblock must stay easy to read.
+            var tint = muted || blocked ? HiddenTint : Colors.White;
+            row.Swatch.Modulate = row.Name.Modulate = row.Catches.Modulate = tint;
+            if (row.Mute != null) row.Mute.Text = muted ? "Unmute" : "Mute";
+            if (row.Block != null) row.Block.Text = blocked ? "Unblock" : "Block";
+        }
+        row.HostActions.Visible = session?.Hosting == true && id != LocalId;
         if (count == row.Count) return;
         row.Count = count;
         row.Catches.Text = count.ToString();

@@ -65,6 +65,10 @@ internal sealed class FakeLobbyPlatform : ILobbyPlatform
     }
     public string NameOf(ulong id) => "Player" + id;
 
+    /// <summary>Every profile the UI asked to open (Report), in order.</summary>
+    public List<ulong> ProfilesOpened { get; } = [];
+    public void OpenProfile(ulong id) => ProfilesOpened.Add(id);
+
     private Dictionary<string, string> Data(ulong lobbyId) =>
         _data.TryGetValue(lobbyId, out var d) ? d : _data[lobbyId] = [];
 

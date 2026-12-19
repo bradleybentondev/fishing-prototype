@@ -73,7 +73,7 @@ public sealed class LakeSession
 
     /// <summary>Every lobby member the host is accepting Hellos from. Empty for a guest.</summary>
     public IReadOnlyCollection<ulong> Members => members;
-    public string? Failure => Client.RejectedReason ??
+    public string? Failure => Client.RejectedReason ?? Client.RemovedReason ??
         ((!Client.Welcomed && elapsed >= 20) || (Client.Welcomed && Client.SilenceSeconds >= 12) ? "Host timed out" : null);
 
     /// <summary>
@@ -81,7 +81,7 @@ public sealed class LakeSession
     /// A guest ignores maxPlayers: the lanes are the same size whatever the room holds.
     /// </summary>
     public LakeSession(ITransport net, ulong owner, IReadOnlyList<FishDefinition> fish, Random rng,
-        int maxPlayers = ProtocolLimits.MaxPlayers)
+        int maxPlayers = ProtocolLimits.MaxPlayers, ChatFilter? chatFilter = null)
     {
         maxPlayers = Math.Clamp(maxPlayers, 1, ProtocolLimits.MaxPlayers);
         Bank = new(maxPlayers);
@@ -96,6 +96,7 @@ public sealed class LakeSession
                 LocalPlayerId = owner,
                 RandomSpotEvents = false,
                 MaxPlayers = maxPlayers,
+                ChatFilter = chatFilter,
             };
             host.AddMember(owner);
             members.Add(owner);
@@ -105,8 +106,31 @@ public sealed class LakeSession
         {
             Client = new GameClient(net, owner, fish, Build);
         }
+        Client.ChatFilter = chatFilter;
         Client.Corrected += (x, _, _) => X = x;
+        if (host != null) host.BansChanged += bans => BansChanged?.Invoke(bans);
     }
+
+    // ---- Moderation (host only; a guest's calls do nothing) ----
+
+    /// <summary>Every banned Steam ID. Empty for a guest.</summary>
+    public IReadOnlyCollection<ulong> Bans => host?.Bans ?? [];
+
+    /// <summary>Raised with the whole ban list after a ban or unban, so the lobby owner can store it in lobby metadata.</summary>
+    public event Action<IReadOnlyCollection<ulong>>? BansChanged;
+
+    /// <summary>Removes a player (they are told why), optionally banning their Steam ID. False when nothing was done.</summary>
+    public bool Kick(ulong id, string reason, bool ban)
+    {
+        if (host == null || !host.Kick(id, reason, ban)) return false;
+        members.Remove(id);
+        return true;
+    }
+
+    public bool Unban(ulong id) => host?.Unban(id) ?? false;
+
+    /// <summary>Restores the ban list from lobby metadata. Call it before adding the lobby's members.</summary>
+    public void LoadBans(IEnumerable<ulong> steamIds) => host?.LoadBans(steamIds);
 
     /// <summary>Lets a lobby member say Hello. Host only; the local player is already a member.</summary>
     public void AddMember(ulong id)

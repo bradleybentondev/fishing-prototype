@@ -139,6 +139,8 @@ public sealed class SteamLobbyPlatform : ILobbyPlatform, IDisposable
 
     public string NameOf(ulong id) => SteamFriends.GetFriendPersonaName(new CSteamID(id));
 
+    public void OpenProfile(ulong id) => SteamFriends.ActivateGameOverlayToUser("steamid", new CSteamID(id));
+
     private void OnCreated(LobbyCreated_t result, bool ioFailure)
     {
         if (ioFailure) { CreateCompleted?.Invoke(LobbyCreateResult.NoConnection, 0); return; }

@@ -64,6 +64,9 @@ public interface ILobbyPlatform
     void SetData(ulong lobbyId, string key, string value);
     string NameOf(ulong id);
 
+    /// <summary>Opens that player's profile (the Steam overlay), where they can be reported. Nothing is sent to the host.</summary>
+    void OpenProfile(ulong id);
+
     event Action<LobbyCreateResult, ulong>? CreateCompleted;
     event Action<ulong, LobbyEnterResponse>? EnterCompleted;
 
