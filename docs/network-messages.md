@@ -1,4 +1,4 @@
-# Network messages (v1)
+# Network messages (v2)
 
 Client → host messages are below, then host → client messages. The code is `core/Net/Messages.cs`,
 `core/Net/ServerMessages.cs`, `core/Game/GameHost.cs` and `core/Game/GameClient.cs`.
@@ -9,11 +9,19 @@ The host is the only authority and trusts nothing a client sends until it has ch
 This is the complete list of messages a client may send. Any other message type is dropped.
 Clients send **intents**, never results: no message sets another player's state, the ban list or lobby settings.
 
+## Session envelope
+
+Every client message except `Hello` is `type byte, u32 session id, payload`. The session id is the one the host
+issued in `Welcome`. The Steam channel is per lobby, so it proves *who* sent a packet, not *when*; the session id
+is what proves a packet belongs to this join. `Hello` has no session field, because the client has none yet.
+
 ## Checks on every message
 
 | Check | Rule | On failure |
 |---|---|---|
 | Sender | Steam ID is on the host's lobby member list and not banned | Drop |
+| Greeted | The sender's `Hello` was accepted (anything but `Hello` before that) | Drop, reply `ActionRejected(hello first)` |
+| Session | The envelope's session id is the one issued to this sender's latest `Welcome` | Drop (`StaleSession`), no strike: a packet from before a rejoin is normal, not hostile |
 | Type | Known message type for this protocol version | Drop, +1 strike |
 | Size | ≤ 1 KB, except `JournalShareChunk` | Drop, +1 strike |
 | Parse | Payload decodes cleanly into the expected fields | Drop, +1 strike; never throw |
@@ -24,15 +32,15 @@ Clients send **intents**, never results: no message sets another player's state,
 
 | Message | Payload | Rate limit | Host checks |
 |---|---|---|---|
-| `Hello` | protocol version, game build, content-pack list hash | once per join | Version and build match; pack hash matches the lobby's; otherwise reply `Rejected` and remove |
+| `Hello` | protocol version, game build, content-pack list hash, client nonce | 0.5/s, burst 3 (retries and rejoins are normal) | Version and build match; pack hash matches the lobby's; otherwise reply `Rejected` and remove. Nonce is non-zero. See "Joining and rejoining" |
 | `MoveState` | position, facing, animation id | 20/s | Distance since last state ≤ max speed × elapsed + slack; inside world bounds; known animation id. Otherwise snap the player back |
 | `Emote` | emote id | 2/s | Known emote id |
 | `ChatMessage` | text | 1/s, burst 5 | ≤ 200 chars, valid UTF-8, control chars stripped, host filter applied. Receivers apply their own blocks and filter |
 | `CosmeticLoadout` | list of cosmetic ids | 1 per 2 s | Every id known; count ≤ slot count. Ownership can't be verified (saves are local), which is accepted: rewards are cosmetic only |
-| `CastRequest` | aim direction, power, bait id | 1/s | Not already casting; power in 0–1; landing point is water within max range of the host's copy of the player position; bait id known. The host then rolls the catch with `FishOdds.Roll` |
-| `HookSet` | none | 4/s | A bite is active for this player; arrival time inside the bite window plus latency slack (host clock) |
-| `ReelInput` | reel strength 0–1 | 20/s | A catch minigame is active for this player; value clamped. The host decides success |
-| `CancelCast` | none | 2/s | Player is casting; otherwise ignore |
+| `CastRequest` | aim direction, power, bait id, cast id | 1/s | Cast id is above every cast id this player sent this session (else `Duplicate`); not already casting; power in 0–1; landing point is water within max range of the host's copy of the player position; bait id known. The host then rolls the catch with `FishOdds.Roll` |
+| `HookSet` | cast id | 4/s | Cast id is the player's current cast and its line is out (else `Stale`); a bite is active; arrival time inside the bite window plus latency slack (host clock) |
+| `ReelInput` | cast id, reel strength 0–1 | 20/s | Cast id is the player's current cast (else dropped silently: it streams); a catch minigame is active for this player; value clamped. The host decides success |
+| `CancelCast` | cast id | 2/s | Cast id is the player's current cast and its line is out (else `Stale`) |
 | `ChumThrow` | facing, chum tier | 1 per 30 s | Player is idle; the point a half-power cast would land is water within max range of the host's copy of the player position; tier is common, uncommon or rare. Ownership can't be verified (saves are local), which is accepted: chum only raises odds, for everyone fishing the slick. The host creates the slick and sends it to all players |
 | `ScoutRequest` | spot id | 1 per 5 s | Spot exists and is within reach of the player. Reply lists which factors are active there now |
 | `JournalShareOffer` | target Steam ID | 1 per 10 s | Target is in the lobby. Host relays the offer only |
@@ -47,16 +55,32 @@ and decode them without ever throwing, so a modded host can't crash its players.
 
 | Message | Payload | Sent | Delivery |
 |---|---|---|---|
-| `Welcome` | protocol version | Once, when `Hello` matches | Reliable |
+| `Welcome` | protocol version, session id, client nonce | When `Hello` matches; again, unchanged, for a repeated `Hello` with the same nonce | Reliable |
 | `Rejected` | reason text | When `Hello` doesn't match (protocol, build or fish data); the host then removes the member | Reliable |
 | `WorldSync` | total hours, time of day, weather, after-rain flag, season/tide/moon debug overrides | On join, when the weather changes, after a debug change, and every 5 s | Reliable |
 | `SpotEventStarted` | kind, chum tier, water, x, z, radius, end hour, thrower id | When birds, a school or a chum slick starts; to a late joiner for every live event | Reliable |
 | `PlayerMoved` | player id, position, facing, animation id | Up to 10/s per moving player, never back to the mover; on join for everyone already there | Unreliable (reliable on join) |
 | `PlayerLeft` | player id | When a member leaves or is kicked | Reliable |
-| `LineUpdate` | player id, state, landing x/z, tension, progress, thrashing, winding up | To everyone: at once when the line's state changes, otherwise 15/s while a line is out | Reliable on change, unreliable otherwise |
-| `FishingNews` | player id, event, fish id, size | To everyone, for each event on a line (cast, landed, bite, hooked, caught, snapped...) | Reliable |
-| `ActionRejected` | message type, code (busy, unknown bait, lands on land, hello first) | To the sender of a refused intent | Reliable |
+| `LineUpdate` | player id, state, landing x/z, tension, progress, thrashing, winding up, cast id, seq | To everyone: at once when the line's state changes, otherwise 15/s while a line is out | Reliable on change, unreliable otherwise |
+| `FishingNews` | player id, event, fish id, size, cast id | To everyone, for each event on a line (cast, landed, bite, hooked, caught, snapped...) | Reliable |
+| `BiteSignal` | player id, tug, seconds waited, cast id | To everyone, when a bite clue is on | Reliable |
+| `ActionRejected` | message type, code (busy, unknown bait, lands on land, hello first, stale, duplicate) | To the sender of a refused intent | Reliable |
 | `PlayerCorrection` | position | To a player whose move was refused; the client snaps back | Reliable |
+
+## Joining and rejoining
+
+- **Hello nonce.** A client picks a fresh non-zero random nonce for each join attempt. Hello retries within one attempt reuse it.
+- **Welcome.** The host issues a fresh non-zero random session id per greeting and echoes the nonce. The client accepts a `Welcome` only if the nonce matches its current attempt, and stores the session id. A `Welcome` for another attempt is ignored.
+- **Same nonce again** (the first `Welcome` may have been lost): the host sends the same `Welcome` again and changes nothing, so a line in flight is untouched.
+- **New nonce from a greeted player** (the client restarted its join): the host cancels that player's line (announced as `Cancelled`), forgets their cast ids, issues a new session id, and sends `Welcome` and the world snapshot again. Packets with the old session id are dropped from then on.
+- **Leave and rejoin, or a seat given to someone else.** The host removes the member, which clears their session binding. Until the newcomer's `Hello` is accepted their packets are `NotHelloFirst`; after it, anything carrying an older session id is `StaleSession`.
+
+## Freshness rules
+
+- **Cast ids.** A client numbers its casts 1, 2, 3... within a session (the count restarts on a new `Welcome`). A `CastRequest` whose id is not above the highest the host has seen from that player this session is a replay or duplicate: the host replies `ActionRejected(Duplicate)` and changes nothing. A refused cast still uses up its id.
+- **Hook, reel and cancel name a cast.** `HookSet`, `ReelInput` and `CancelCast` carry the cast id. If it is not the player's current cast, or that line is no longer out, the host ignores it: `ActionRejected(Stale)` for hook and cancel, silence for the reel stream. An old cast is never applied to a new line, even when two sessions reuse the same id.
+- **LineUpdate seq.** The host numbers every `LineUpdate` it makes for a player (reliable and unreliable alike) with a counter that only rises while the host runs, including across that player's rejoin. A client drops an update whose seq is not above the last it applied for that player, so a late unreliable update can't undo a newer reliable one (a reeling update arriving after the catch left the line idle). A client clears the counters only when the host changes.
+- **News and clues carry the cast id.** A client drops its own `FishingNews` or `BiteSignal` whose cast id is older than the newest cast the host has reported on its line.
 
 Rules the host keeps:
 
@@ -81,4 +105,4 @@ Not wired yet: chat, emotes, cosmetics, scouting, journal sharing, instruments a
 
 When the host quits, Steam makes another member the lobby owner, and that client becomes host.
 It rebuilds state from what every client already mirrors (positions, loadouts, props) and reads the ban list from lobby metadata.
-Casts and minigames in flight are cancelled.
+Casts and minigames in flight are cancelled. Every client sends a new `Hello` (new nonce) to the new host and gets a new session id, so nothing addressed to the old host's sessions can be applied.

@@ -3,7 +3,7 @@ namespace FishingGame.Core.Net;
 /// <summary>Every number the host enforces lives here, so they can be tuned in one place.</summary>
 public static class ProtocolLimits
 {
-    public const ushort ProtocolVersion = 1;
+    public const ushort ProtocolVersion = 2;
 
     /// <summary>Hard cap on any client message, journal chunks included.</summary>
     public const int MaxMessageBytes = 1024;
@@ -27,7 +27,7 @@ public static class ProtocolLimits
     /// <summary>Token bucket per sender and message type: refill rate per second, and burst size.</summary>
     public static (double PerSecond, double Burst) RateFor(MessageType type) => type switch
     {
-        MessageType.Hello => (1.0 / 30, 1),
+        MessageType.Hello => (0.5, 3), // retries and rejoins are normal; a flood is not
         MessageType.MoveState => (20, 20),
         MessageType.Emote => (2, 2),
         MessageType.ChatMessage => (1, 5),

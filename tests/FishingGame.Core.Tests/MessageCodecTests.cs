@@ -7,15 +7,15 @@ public class MessageCodecTests
 {
     public static TheoryData<IClientMessage> AllMessages() =>
     [
-        new Hello(ProtocolLimits.ProtocolVersion, "0.1.0-dev", 0xDEADBEEFUL),
+        new Hello(ProtocolLimits.ProtocolVersion, "0.1.0-dev", 0xDEADBEEFUL, 7),
         new MoveState(1.5f, -2f, 30f, 3.14f, 7),
         new Emote(3),
         new ChatMessage("anyone know what bites in the rain?"),
         new CosmeticLoadout([1, 5, 9]),
-        new CastRequest(1.2f, 0.75f, "worm"),
-        new HookSet(),
-        new ReelInput(0.5f),
-        new CancelCast(),
+        new CastRequest(1.2f, 0.75f, "worm", 3),
+        new HookSet(3),
+        new ReelInput(3, 0.5f),
+        new CancelCast(3),
         new ScoutRequest(12),
         new JournalShareOffer(76561197960287930UL),
         new JournalShareChunk(42, 0, 3, [1, 2, 3, 4]),
@@ -28,11 +28,11 @@ public class MessageCodecTests
     [MemberData(nameof(AllMessages))]
     public void Every_message_round_trips(IClientMessage original)
     {
-        var bytes = MessageCodec.Encode(original);
+        var bytes = MessageCodec.Encode(original, 0xA1B2C3D4);
         Assert.True(bytes.Length <= ProtocolLimits.MaxMessageBytes);
-        Assert.True(MessageCodec.TryDecode(bytes, out var decoded, out var error), error);
-        Assert.Equal(original.Type, decoded!.Type);
-        Assert.Equal(MessageCodec.Encode(decoded), bytes);
+        Assert.True(MessageCodec.TryDecode(bytes, out var decoded, out var session, out var error), error);
+        Assert.Equal(original.Type == MessageType.Hello ? 0u : 0xA1B2C3D4, session);
+        Assert.Equal(MessageCodec.Encode(decoded!, session), bytes);
     }
 
     [Fact]
@@ -73,12 +73,12 @@ public class MessageCodecTests
 
     [Fact]
     public void Infinite_yaw_is_rejected() =>
-        Assert.False(MessageCodec.TryDecode(MessageCodec.Encode(new CastRequest(float.PositiveInfinity, 0.5f, "worm")), out _, out _));
+        Assert.False(MessageCodec.TryDecode(MessageCodec.Encode(new CastRequest(float.PositiveInfinity, 0.5f, "worm", 1)), out _, out _));
 
     [Fact]
     public void Invalid_utf8_chat_is_rejected()
     {
-        byte[] packet = [(byte)MessageType.ChatMessage, 2, 0, 0xC3, 0x28];
+        byte[] packet = [(byte)MessageType.ChatMessage, 1, 0, 0, 0, 2, 0, 0xC3, 0x28];
         Assert.False(MessageCodec.TryDecode(packet, out _, out _));
     }
 
@@ -102,16 +102,16 @@ public class MessageCodecTests
     [InlineData(-0.01f)]
     [InlineData(1.01f)]
     public void Cast_power_out_of_range_is_rejected(float power) =>
-        Assert.False(MessageCodec.TryDecode(MessageCodec.Encode(new CastRequest(0, power, "worm")), out _, out _));
+        Assert.False(MessageCodec.TryDecode(MessageCodec.Encode(new CastRequest(0, power, "worm", 1)), out _, out _));
 
     [Fact]
     public void Bad_bait_id_is_rejected() =>
-        Assert.False(MessageCodec.TryDecode(MessageCodec.Encode(new CastRequest(0, 0.5f, "../../etc")), out _, out _));
+        Assert.False(MessageCodec.TryDecode(MessageCodec.Encode(new CastRequest(0, 0.5f, "../../etc", 1)), out _, out _));
 
     [Fact]
     public void Reel_strength_is_clamped()
     {
-        Assert.True(MessageCodec.TryDecode(MessageCodec.Encode(new ReelInput(5f)), out var m, out _));
+        Assert.True(MessageCodec.TryDecode(MessageCodec.Encode(new ReelInput(1, 5f)), out var m, out _));
         Assert.Equal(1f, ((ReelInput)m!).Strength);
     }
 
@@ -171,8 +171,12 @@ public class MessageCodecTests
     public void Wire_layout_is_stable()
     {
         // Changing this breaks old clients: bump ProtocolVersion if it has to change.
-        Assert.Equal(new byte[] { 3, 5, 0 }, MessageCodec.Encode(new Emote(5)));
-        Assert.Equal(new byte[] { 4, 2, 0 }.Concat(Encoding.UTF8.GetBytes("hi")), MessageCodec.Encode(new ChatMessage("hi")));
+        // type, u32 session, payload
+        Assert.Equal(new byte[] { 3, 9, 0, 0, 0, 5, 0 }, MessageCodec.Encode(new Emote(5), 9));
+        Assert.Equal(new byte[] { 4, 9, 0, 0, 0, 2, 0 }.Concat(Encoding.UTF8.GetBytes("hi")), MessageCodec.Encode(new ChatMessage("hi"), 9));
+        // Hello has no session field: type, u16 version, string build, u64 pack hash, u32 nonce
+        Assert.Equal(new byte[] { 1, 2, 0, 1, 0, (byte)'a', 5, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0 },
+            MessageCodec.Encode(new Hello(2, "a", 5, 7), 99));
     }
 
     [Fact]

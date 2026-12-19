@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using FishingGame.Core.Fish;
 using FishingGame.Core.Net;
 using FishingGame.Core.World;
@@ -31,6 +32,11 @@ public sealed class GameClient
     private readonly Dictionary<string, FishDefinition> _fish;
     private readonly List<ReceivedPacket> _inbox = [];
     private readonly Dictionary<ulong, RemotePlayer> _others = [];
+    // Newest LineUpdate Seq applied per player. Kept after a player leaves: the host's counter keeps rising across
+    // a rejoin, so a straggler from before they left is still older than anything that follows.
+    private readonly Dictionary<ulong, uint> _lastSeq = [];
+    private uint _nonce = NewNonce();
+    private uint _castCounter, _hostCast;
     private double _now;
     private bool _reeling;
     private double _nextReelSend;
@@ -46,6 +52,8 @@ public sealed class GameClient
         Hash = ContentHash.Of(roster);
     }
 
+    private static uint NewNonce() => (uint)RandomNumberGenerator.GetInt32(1, int.MaxValue);
+
     public ulong Id => _net.LocalId;
     public ulong HostId { get; private set; }
     public string BuildId { get; }
@@ -53,6 +61,19 @@ public sealed class GameClient
 
     public WorldState World { get; } = new(new Random(0)) { IsMirror = true };
     public bool Welcomed { get; private set; }
+
+    /// <summary>The host's session id for this join, from Welcome. Zero until welcomed.</summary>
+    public uint SessionId { get; private set; }
+
+    /// <summary>The nonce of the current join attempt. Hello retries reuse it.</summary>
+    public uint ClientNonce => _nonce;
+
+    /// <summary>
+    /// The cast that hook, reel and cancel apply to. While the host reports a line out, that is the cast the host
+    /// named (so a refused double-cast can't redirect them); otherwise the last cast this client sent, so a cancel
+    /// right behind a cast still names it. Zero before the first cast of a session.
+    /// </summary>
+    public uint CastId => Line.State != FishingState.Idle && _hostCast != 0 ? _hostCast : _castCounter;
     public string? RejectedReason { get; private set; }
     public LineView Line { get; private set; } = LineView.Idle;
     public IReadOnlyDictionary<ulong, RemotePlayer> Others => _others;
@@ -73,9 +94,33 @@ public sealed class GameClient
     public event Action<ulong>? PlayerLeft;
 
     /// <summary>After a host handoff, the new host's id.</summary>
-    public void SetHost(ulong hostId) => HostId = hostId;
+    public void SetHost(ulong hostId)
+    {
+        HostId = hostId;
+        _lastSeq.Clear(); // a new host counts from the start
+    }
 
-    public void Connect() => Send(new Hello(ProtocolLimits.ProtocolVersion, BuildId, Hash), Delivery.Reliable);
+    /// <summary>Sends Hello. Calling it again retries the same join attempt (same nonce); the host answers a retry idempotently.</summary>
+    public void Connect() => Send(new Hello(ProtocolLimits.ProtocolVersion, BuildId, Hash, _nonce), Delivery.Reliable);
+
+    /// <summary>
+    /// Starts a new join attempt with a fresh nonce. Until the host's Welcome for it arrives, the old session id is
+    /// dropped and this client sends nothing but Hello. Call Connect afterwards.
+    /// </summary>
+    public void NewJoin()
+    {
+        _nonce = NewNonce();
+        Welcomed = false;
+        SessionId = 0;
+        ResetCasts();
+    }
+
+    private void ResetCasts()
+    {
+        _castCounter = 0;
+        _hostCast = 0;
+        Line = LineView.Idle;
+    }
 
     /// <summary>Queues a position; it goes out at most MoveSendHz times a second, always the latest.</summary>
     public void Move(float x, float y, float z, float yaw) => _pendingMove = (x, y, z, yaw);
@@ -83,11 +128,11 @@ public sealed class GameClient
     public void Cast(float yaw, double power, string baitId)
     {
         FlushMove();
-        Send(new CastRequest(yaw, (float)Math.Clamp(power, 0, 1), baitId), Delivery.Reliable);
+        Send(new CastRequest(yaw, (float)Math.Clamp(power, 0, 1), baitId, ++_castCounter), Delivery.Reliable);
     }
 
-    public void Hook() => Send(new HookSet(), Delivery.Reliable);
-    public void Cancel() => Send(new CancelCast(), Delivery.Reliable);
+    public void Hook() => Send(new HookSet(CastId), Delivery.Reliable);
+    public void Cancel() => Send(new CancelCast(CastId), Delivery.Reliable);
     public void ThrowChum(float yaw, Rarity tier)
     {
         FlushMove();
@@ -137,7 +182,7 @@ public sealed class GameClient
 
     private void SendReel()
     {
-        Send(new ReelInput(_reeling ? 1 : 0), Delivery.Unreliable);
+        Send(new ReelInput(CastId, _reeling ? 1 : 0), Delivery.Unreliable);
         _nextReelSend = _now + 1 / ReelSendHz;
     }
 
@@ -148,8 +193,18 @@ public sealed class GameClient
         switch (message)
         {
             case ChatLine m: ChatReceived?.Invoke(m); break;
-            case BiteSignal m: BiteReceived?.Invoke(m); break;
-            case Welcome: Welcomed = true; break;
+            case BiteSignal m:
+                // Own clue from a cast older than the current one is a late arrival: it must not show on this line.
+                if (m.PlayerId == Id && m.CastId < _hostCast) break;
+                BiteReceived?.Invoke(m);
+                break;
+            case Welcome m:
+                // Only the answer to the current attempt counts. The same session again is a repeat of a Welcome we have.
+                if (m.ClientNonce != _nonce || (Welcomed && m.SessionId == SessionId)) break;
+                SessionId = m.SessionId;
+                Welcomed = true;
+                ResetCasts();
+                break;
             case Rejected m: RejectedReason = m.Reason; break;
             case WorldSync m:
                 World.ApplySync(m.TotalHours, m.TimeOfDay, m.Weather, m.AfterRain, m.SeasonOverride, m.TideOverride, m.MoonOverride);
@@ -167,11 +222,23 @@ public sealed class GameClient
                 if (_others.Remove(m.PlayerId)) PlayerLeft?.Invoke(m.PlayerId);
                 break;
             case LineUpdate m:
+                // Reliable and unreliable updates can reorder: only a newer one than the last applied may change the line.
+                if (m.Seq <= _lastSeq.GetValueOrDefault(m.PlayerId)) break;
+                _lastSeq[m.PlayerId] = m.Seq;
                 var view = new LineView(m.State, m.LandX, m.LandZ, m.Tension, m.Progress, m.Thrashing, m.WindingUp);
-                if (m.PlayerId == Id) Line = view;
+                if (m.PlayerId == Id)
+                {
+                    Line = view;
+                    _hostCast = Math.Max(_hostCast, m.CastId);
+                }
                 else Other(m.PlayerId).Line = view;
                 break;
             case FishingNews m:
+                if (m.PlayerId == Id)
+                {
+                    if (m.CastId < _hostCast) break; // news from a cast that is already over
+                    _hostCast = m.CastId;
+                }
                 var e = new FishingEvent(m.Kind, m.FishId.Length > 0 ? _fish.GetValueOrDefault(m.FishId) : null, m.SizeCm);
                 if (m.PlayerId == Id) OwnNews?.Invoke(e);
                 else OtherNews?.Invoke(m.PlayerId, e);
@@ -187,5 +254,5 @@ public sealed class GameClient
         return p;
     }
 
-    private void Send(IClientMessage m, Delivery d) => _net.Send(HostId, MessageCodec.Encode(m), d);
+    private void Send(IClientMessage m, Delivery d) => _net.Send(HostId, MessageCodec.Encode(m, SessionId), d);
 }
