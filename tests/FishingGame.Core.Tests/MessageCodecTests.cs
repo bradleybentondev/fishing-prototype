@@ -14,6 +14,8 @@ public class MessageCodecTests
         new CosmeticLoadout([1, 5, 9]),
         new CastRequest(1.2f, 0.75f, "worm", 3),
         new HookSet(3),
+        new HookSet(3, FishingGame.Core.Fish.HookChoice.Gentle),
+        new HookSet(3, FishingGame.Core.Fish.HookChoice.Firm),
         new ReelInput(3, 0.5f),
         new CancelCast(3),
         new ScoutRequest(12),

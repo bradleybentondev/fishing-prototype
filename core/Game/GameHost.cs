@@ -83,11 +83,7 @@ public sealed partial class GameHost
     /// <summary>Real UTC time for season, tide and moon. Tests can pin it.</summary>
     public Func<DateTime> UtcNow { get; init; } = () => DateTime.UtcNow;
 
-    /// <summary>
-    /// Extra seconds added to the bite window to cover the round trip: a remote player sees the bite late
-    /// and their hook arrives late. Zero for a purely local game.
-    /// </summary>
-    public double BiteSlackSeconds { get; init; } = 0.25;
+    /// <summary>The local seat uses the base window. Remote seats get extra reaction time.</summary>
     public ulong? LocalPlayerId { get; init; }
     public LakeBank? Bank { get; init; }
 
@@ -197,7 +193,7 @@ public sealed partial class GameHost
             case HookSet m:
                 if (!IsActiveCast(p, m.CastId)) { Reject(p, MessageType.HookSet, RejectCode.Stale); break; }
                 _events.Clear();
-                p.Session.PressHook(_events);
+                p.Session.PressHook(_events, m.Choice);
                 Announce(p, _events);
                 SendLine(p, force: false);
                 break;
@@ -268,7 +264,7 @@ public sealed partial class GameHost
             return;
         }
 
-        var tuning = id == LocalPlayerId ? _tuning : _tuning with { BiteWindowSeconds = _tuning.BiteWindowSeconds + BiteSlackSeconds };
+        var tuning = _tuning with { RemoteSeat = id != LocalPlayerId };
         var player = new Player(id, new FishingSession(_roster, tuning, _rng)) { LastMoveAt = _now, Seat = seat };
         if (Bank != null) { player.X = LakeBank.StartX(seat); player.Z = LakeBank.Z; }
         ApplyReservedPosition(player);
@@ -396,8 +392,13 @@ public sealed partial class GameHost
         foreach (var e in events)
         {
             if (e.Kind is FishingEventKind.Landed or FishingEventKind.TooEarly) p.WaitSeconds = 0;
-            if (e.Kind == FishingEventKind.Bite && _tuning.BiteClues && e.Fish != null)
-                Broadcast(new BiteSignal(p.Id, FishingSession.TugFor(e.Fish), (float)p.WaitSeconds, p.CastId), Delivery.Reliable);
+            if (e.Kind == FishingEventKind.Bite && e.Fish is { } target)
+            {
+                var profile = target.Profile;
+                if (_tuning.BiteClues || profile.RequiresChoice || !profile.Tension || profile.Tug != null)
+                    Broadcast(new BiteSignal(p.Id, FishingSession.TugFor(target), (float)p.WaitSeconds,
+                        p.CastId, profile.RequiresChoice, profile.Tension), Delivery.Reliable);
+            }
             string fish = e.Kind == FishingEventKind.Bite || (_tuning.BiteClues && e.Kind != FishingEventKind.Caught)
                 ? "" : e.Fish?.Id ?? "";
             Broadcast(new FishingNews(p.Id, e.Kind, fish, (float)e.SizeCm, p.CastId), Delivery.Reliable);

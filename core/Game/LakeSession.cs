@@ -91,17 +91,20 @@ public sealed class LakeSession
     public string? Failure => Client.RejectedReason ?? Client.RemovedReason ??
         ((!Client.Welcomed && elapsed >= 20) || (Client.Welcomed && Client.SilenceSeconds >= 12) ? "Host timed out" : null);
 
+    private readonly BiteWindows windows;
+
     /// <summary>
     /// The host seats up to maxPlayers (the host's own seat included) and refuses the next join with "Lake is full".
     /// A guest ignores maxPlayers: the lanes are the same size whatever the room holds.
     /// </summary>
     public LakeSession(ITransport net, ulong owner, IReadOnlyList<FishDefinition> fish, Random rng,
-        int maxPlayers = ProtocolLimits.MaxPlayers, ChatFilter? chatFilter = null)
+        int maxPlayers = ProtocolLimits.MaxPlayers, ChatFilter? chatFilter = null, BiteWindows? windows = null)
     {
         maxPlayers = Math.Clamp(maxPlayers, 1, ProtocolLimits.MaxPlayers);
         this.net = net;
         this.fish = fish;
         this.rng = rng;
+        this.windows = windows ?? new();
         this.chatFilter = chatFilter;
         Bank = new(maxPlayers);
         X = LakeBank.StartX(0);
@@ -147,7 +150,7 @@ public sealed class LakeSession
     {
         var hub = new LoopbackHub();
         var server = new ListenTransport(hub.Connect(0), net);
-        host = new GameHost(server, fish, rng, new FishingTuning { BiteClues = true }, Build)
+        host = new GameHost(server, fish, rng, new FishingTuning { BiteClues = true, Windows = windows }, Build)
         {
             Bank = Bank,
             LocalPlayerId = owner,

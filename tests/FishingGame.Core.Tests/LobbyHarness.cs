@@ -27,11 +27,11 @@ public sealed class Lobby
         ulong? localPlayerId = null)
     {
         Hub.OneWayDelaySeconds = oneWayDelay;
-        Host = new GameHost(Hub.Connect(HostId), Roster, new Random(seed))
+        Host = new GameHost(Hub.Connect(HostId), Roster, new Random(seed),
+            new FishingTuning { Windows = new BiteWindows { GuestExtraSeconds = biteSlack } })
         {
             RandomSpotEvents = false,
             UtcNow = () => Summer,
-            BiteSlackSeconds = biteSlack,
             ChatFilter = chatFilter,
             LocalPlayerId = localPlayerId,
         };

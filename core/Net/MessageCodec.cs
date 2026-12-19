@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using FishingGame.Core.Fish;
 
 namespace FishingGame.Core.Net;
 
@@ -34,7 +35,7 @@ public static partial class MessageCodec
                 foreach (var id in m.CosmeticIds) w.U16(id);
                 break;
             case CastRequest m: w.F32(m.Yaw); w.F32(m.Power); w.Str(m.BaitId); w.U32(m.CastId); break;
-            case HookSet m: w.U32(m.CastId); break;
+            case HookSet m: w.U32(m.CastId); w.U8((byte)m.Choice); break;
             case CancelCast m: w.U32(m.CastId); break;
             case ReelInput m: w.U32(m.CastId); w.F32(m.Strength); break;
             case ScoutRequest m: w.U16(m.SpotId); break;
@@ -125,7 +126,9 @@ public static partial class MessageCodec
                 return new CastRequest(castYaw, power, bait, castId);
             }
 
-            case MessageType.HookSet: return r.U32(out var hookCast) ? new HookSet(hookCast) : null;
+            case MessageType.HookSet:
+                return r.U32(out var hookCast) && r.U8(out var choice) && Enum.IsDefined((HookChoice)choice)
+                    ? new HookSet(hookCast, (HookChoice)choice) : null;
             case MessageType.CancelCast: return r.U32(out var cancelCast) ? new CancelCast(cancelCast) : null;
 
             case MessageType.ReelInput:

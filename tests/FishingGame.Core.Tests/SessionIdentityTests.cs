@@ -41,7 +41,7 @@ public class SessionIdentityTests
     public void Client_messages_carry_their_cast_ids_and_the_session_envelope()
     {
         var hook = MessageCodec.Encode(new HookSet(9), 0x11223344);
-        Assert.Equal(new byte[] { 7, 0x44, 0x33, 0x22, 0x11, 9, 0, 0, 0 }, hook);
+        Assert.Equal(new byte[] { 7, 0x44, 0x33, 0x22, 0x11, 9, 0, 0, 0, 0 }, hook);
         Assert.True(MessageCodec.TryDecode(hook, out var m, out var session, out _));
         Assert.Equal(new HookSet(9), m);
         Assert.Equal(0x11223344u, session);

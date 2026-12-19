@@ -34,7 +34,7 @@ public class LobbyDiscoveryTests
             Assert.Equal(listing, Read(Metadata(listing)));
         }
         var data = Metadata(Listing());
-        Assert.Equal("fg_game lake-3|fg_name Sam's lake|fg_vis friends|fg_region US|fg_occ 3/12|fg_proto 2|fg_packs deadbeef12345678|fg_nospoil 0".Split('|'),
+        Assert.Equal("fg_game lake-3|fg_name Sam's lake|fg_vis friends|fg_region US|fg_occ 3/12|fg_proto 3|fg_packs deadbeef12345678|fg_nospoil 0".Split('|'),
             data.Select(p => p.Key + " " + p.Value));
     }
 

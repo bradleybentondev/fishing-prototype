@@ -9,6 +9,8 @@ public class ServerCodecTests
     {
         new Welcome(2, 0xCAFE, 0xBEEF),
         new Welcome(2, 0xCAFE, 0xBEEF, 11),
+        new BiteSignal(5, "Heavy", 3, 7, true, false),
+        new LineUpdate(5, FishingState.AutoReeling, 1, -12, 0, .4f, false, false, 7, 1),
         new ChatLine(7, "Hello lake"),
         new BiteSignal(7, "Strong", 4.5f, 4),
         new Rejected("Your fish data differs from the host's"),

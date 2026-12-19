@@ -67,6 +67,8 @@ jobs:
         run: |
           GODOT=~/godot/Godot_v${GODOT_VERSION}_mono_linux_x86_64/Godot_v${GODOT_VERSION}_mono_linux.x86_64
           set -o pipefail
-          timeout 180 "$GODOT" --headless --fixed-fps 60 --path . res://scenes/slice/lake.tscn -- --lake-smoke 2>&1 | tee lake.log
-          grep -q "LAKE: PASS" lake.log
-          if grep -Eq '^(SCRIPT )?ERROR:' lake.log; then exit 1; fi
+          for mode in lake-smoke lake-smoke-choice; do
+            timeout 180 "$GODOT" --headless --fixed-fps 60 --path . res://scenes/slice/lake.tscn -- "--$mode" 2>&1 | tee "$mode.log"
+            grep -q "LAKE: PASS" "$mode.log"
+            if grep -Eq '^(SCRIPT )?ERROR:' "$mode.log"; then exit 1; fi
+          done

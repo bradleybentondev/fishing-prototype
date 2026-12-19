@@ -101,7 +101,7 @@ public sealed record ActionRejected(MessageType For, RejectCode Code) : IServerM
 /// <summary>The host refused a move: the player is put back here.</summary>
 public sealed record ChatLine(ulong PlayerId, string Text) : IServerMessage
 { public ServerMessageType Type => ServerMessageType.ChatLine; }
-public sealed record BiteSignal(ulong PlayerId, string Tug, float Seconds, uint CastId) : IServerMessage
+public sealed record BiteSignal(ulong PlayerId, string Tug, float Seconds, uint CastId, bool RequiresChoice = false, bool Tension = true) : IServerMessage
 { public ServerMessageType Type => ServerMessageType.BiteSignal; }
 public sealed record PlayerCorrection(float X, float Y, float Z) : IServerMessage
 { public ServerMessageType Type => ServerMessageType.PlayerCorrection; }
@@ -151,7 +151,9 @@ public static partial class ServerCodec
             case FishingNews m: w.U64(m.PlayerId); w.U8((byte)m.Kind); w.Str(m.FishId); w.F32(m.SizeCm); w.U32(m.CastId); break;
             case ActionRejected m: w.U8((byte)m.For); w.U8((byte)m.Code); break;
             case ChatLine m: w.U64(m.PlayerId); w.Str(m.Text); break;
-            case BiteSignal m: w.U64(m.PlayerId); w.Str(m.Tug); w.F32(m.Seconds); w.U32(m.CastId); break;
+            case BiteSignal m: w.U64(m.PlayerId); w.Str(m.Tug); w.F32(m.Seconds); w.U32(m.CastId);
+                w.U8((byte)((m.RequiresChoice ? 1 : 0) | (m.Tension ? 2 : 0)));
+                break;
             case PlayerCorrection m: w.F32(m.X); w.F32(m.Y); w.F32(m.Z); break;
             case Kicked m: w.Str(m.Reason); w.U8(m.Banned ? (byte)1 : (byte)0); break;
             default: throw new ArgumentException($"Unknown message {message.GetType().Name}");
@@ -234,7 +236,8 @@ public static partial class ServerCodec
                 return text.Length is > 0 and <= ProtocolLimits.MaxChatChars ? new ChatLine(sender, text) : null;
             case ServerMessageType.BiteSignal:
                 return r.U64(out var angler) && r.Str(12, out var tug) && tug is "Light" or "Strong" or "Heavy"
-                    && r.F32(out var seconds) && seconds >= 0 && r.U32(out var biteCast) ? new BiteSignal(angler, tug, seconds, biteCast) : null;
+                    && r.F32(out var seconds) && seconds >= 0 && r.U32(out var biteCast) && r.U8(out var profile) && profile <= 3
+                    ? new BiteSignal(angler, tug, seconds, biteCast, (profile & 1) != 0, (profile & 2) != 0) : null;
             case ServerMessageType.PlayerCorrection:
                 return r.F32(out var cx) && r.F32(out var cy) && r.F32(out var cz) ? new PlayerCorrection(cx, cy, cz) : null;
             case ServerMessageType.Kicked:

@@ -88,6 +88,7 @@ public partial class Lake : Node3D
     private readonly Label browserEmpty = new(), playersTitle = new();
     private double clock, charge, landedAt, nameClock;
     private bool charging, previous, offline, busy, rowsDirty, cancelSent, previousSeasonKey;
+    private bool smokeHostFirm, smokeGuestFirm;
     private int bait;
 
     private ulong LocalId => session?.Client.Id ?? 0;
@@ -96,9 +97,10 @@ public partial class Lake : Node3D
     {
         BuildLake();
         BuildUi();
-        roster = FishDatabase.LoadAll();
+        bool choiceOnly = OS.GetCmdlineUserArgs().Contains("--lake-smoke-choice");
+        roster = choiceOnly ? ChoiceSmokeRoster() : FishDatabase.LoadAll();
         chatFilter = ChatWords.Load();
-        offline = OS.GetCmdlineUserArgs().Contains("--lake-smoke");
+        offline = choiceOnly || OS.GetCmdlineUserArgs().Contains("--lake-smoke");
         // The smoke test never touches the player's real block list.
         social = offline ? new SocialFilter() : SocialFilter.Load(ProjectSettings.GlobalizePath("user://blocks.json"));
         if (social.Status is LoadStatus.RecoveredFromCorrupt or LoadStatus.TooNew)
@@ -329,7 +331,8 @@ public partial class Lake : Node3D
     {
         if (roster.Count == 0) { Leave("Missing fish data"); return; }
         if (net != null) net.Channel = (int)(lobby!.LobbyId & 0x7fffffff);
-        session = new LakeSession(transport, ownerId, roster, offline ? new Random(31) : new Random(), maxPlayers, chatFilter);
+        session = new LakeSession(transport, ownerId, roster, offline ? new Random(31) : new Random(), maxPlayers, chatFilter,
+            FishDatabase.LoadBiteWindows());
         var client = session.Client;
         client.Social = social;
         names[client.Id] = Resolve(client.Id);
@@ -479,8 +482,8 @@ public partial class Lake : Node3D
         SyncPlayers(c);
         if (smokeGuest != null)
         {
-            SmokeInput(c);
-            SmokeInput(smokeGuest.Client);
+            SmokeInput(c, ref smokeHostFirm);
+            SmokeInput(smokeGuest.Client, ref smokeGuestFirm);
             if (catches[c.Id] > 0 && catches[smokeGuest.Client.Id] > 0
                 && c.Others.ContainsKey(smokeGuest.Client.Id) && signals.ContainsKey(c.Id) && signals.ContainsKey(smokeGuest.Client.Id)
                 && c.Seat == 0 && smokeGuest.Client.Seat == 1)
@@ -504,12 +507,40 @@ public partial class Lake : Node3D
         foreach (var id in scratch) names[id] = Resolve(id);
     }
 
-    private static void SmokeInput(GameClient c)
+    private static IReadOnlyList<FishDefinition> ChoiceSmokeRoster() =>
+    [
+        new FishDefinition
+        {
+            FormatVersion = 1,
+            Id = "smoke_perch",
+            Name = "Smoke Perch",
+            BaseWeight = 30,
+            Seasons = Enum.GetValues<Season>(),
+            Waters = [WaterType.Lake],
+            MainFactors = [new(FactorKind.Bait, "worm", 2.5)],
+            SizeCm = new(12, 30),
+            SellValue = 5,
+            Profile = new() { Tug = TugClass.Strong, Hookset = HookChoice.Firm, Tension = false }
+        }
+    ];
+
+    private static void SmokeInput(GameClient c, ref bool firmOnHeavy)
     {
         if (!c.Welcomed) return;
         var line = c.Line;
         if (line.State == FishingState.Idle) c.Cast(0, .5, "worm");
-        if (line.State == FishingState.Biting) c.Hook();
+        if (line.State == FishingState.Biting && c.CurrentBite is { } bite)
+        {
+            var choice = !bite.RequiresChoice ? HookChoice.Timed : bite.Tug switch
+            {
+                "Strong" => HookChoice.Firm,
+                "Heavy" when firmOnHeavy => HookChoice.Firm,
+                _ => HookChoice.Gentle
+            };
+            // Heavy does not reveal the authored choice. Alternate on each attempt.
+            if (bite is { RequiresChoice: true, Tug: "Heavy" }) firmOnHeavy = !firmOnHeavy;
+            c.Hook(choice);
+        }
         c.SetReeling(line.State == FishingState.Reeling && !line.Thrashing && !line.WindingUp && line.Tension < .7);
     }
 
@@ -544,7 +575,7 @@ public partial class Lake : Node3D
                     if (charging) charge = Math.Min(1, charge + dt / 1.2);
                     if (charging && !held) { client.Cast(0, charge, Baits.All[bait]); charging = false; }
                 }
-                else if (press && me.State == FishingState.Biting) client.Hook();
+                else if (press && me.State == FishingState.Biting) client.Hook(HookInput.Read(client.CurrentBite));
             }
         }
         client.SetReeling(!typing && held && me.State == FishingState.Reeling);
@@ -556,7 +587,8 @@ public partial class Lake : Node3D
             FishingState.Idle when charging => $"Release Space to cast  {charge:P0}  ·  {Target(lake.X, charge)}",
             FishingState.Idle => $"A/D walk   1/2 bait ({Baits.All[bait]})   Hold Space to cast" + (lake.Hosting ? "   F3 season" : ""),
             FishingState.Waiting => $"Waiting {clock - landedAt:0.0}s  ·  Esc to reel in",
-            FishingState.Biting => $"{clue?.Tug} tug after {clue?.Seconds:0.0}s  ·  Press Space!",
+            FishingState.Biting => $"{HookInput.Prompt(clue)}  ·  {clue?.Seconds:0.0}s",
+            FishingState.AutoReeling => "Hooked! Reeling in...",
             FishingState.Reeling => $"{(me.Thrashing || me.WindingUp ? "Release!" : "Hold Space")}   Tension {me.Tension:P0}   Landed {me.Progress:P0}",
             _ => "Casting…"
         };
@@ -666,7 +698,7 @@ public partial class Lake : Node3D
         }
         view.Float.Visible = a.State != FishingState.Idle;
         if (!view.Float.Visible) return;
-        float z = (float)((a.LandZ - LakeBank.Z) * (a.State == FishingState.Reeling ? 1 - a.Progress : 1));
+        float z = (float)((a.LandZ - LakeBank.Z) * (a.State is FishingState.Reeling or FishingState.AutoReeling ? 1 - a.Progress : 1));
         view.Float.Position = new(a.LandX - LakeBank.Center, a.State == FishingState.Biting ? .45f : .12f, z);
         thread.SurfaceBegin(Godot.Mesh.PrimitiveType.Lines);
         thread.SurfaceAddVertex(new(x + .28f, 1.9f, -1));

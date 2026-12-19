@@ -1,3 +1,5 @@
+using FishingGame.Core.Fish;
+
 namespace FishingGame.Core.Net;
 
 /// <summary>Wire ids of client-to-host messages. Never renumber: add new ones at the end.</summary>
@@ -54,7 +56,7 @@ public sealed record CastRequest(float Yaw, float Power, string BaitId, uint Cas
 { public MessageType Type => MessageType.CastRequest; }
 
 /// <summary>Applies only to the cast named by CastId. Anything else is stale and ignored.</summary>
-public sealed record HookSet(uint CastId) : IClientMessage
+public sealed record HookSet(uint CastId, HookChoice Choice = HookChoice.Timed) : IClientMessage
 { public MessageType Type => MessageType.HookSet; }
 
 /// <summary>Strength is clamped to 0 to 1 on decode.</summary>

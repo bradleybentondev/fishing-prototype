@@ -10,6 +10,22 @@ namespace FishingGame.Data;
 /// </summary>
 public static class FishDatabase
 {
+    public static BiteWindows LoadBiteWindows()
+    {
+        const string path = "res://data/bite-windows.json";
+        if (FileAccess.FileExists(path))
+        {
+            try { return BiteWindows.Parse(FileAccess.GetFileAsString(path)); }
+            catch (System.Text.Json.JsonException e)
+            {
+                GD.PushWarning($"Invalid {path}. Using default bite windows. {e.Message}");
+                return new();
+            }
+        }
+        GD.PushWarning($"Missing {path}. Using default bite windows.");
+        return new();
+    }
+
     public const string FishDir = "res://data/fish";
 
     public static IReadOnlyList<FishDefinition> LoadAll()

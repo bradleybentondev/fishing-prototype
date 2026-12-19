@@ -31,6 +31,18 @@ public static partial class FishValidator
         var errors = new List<string>();
         void Err(string m) => errors.Add($"{f.Id}: {m}");
 
+        var profile = f.Profile;
+        if (!Enum.IsDefined(profile.Hookset)) Err("profile.hookset must be timed, gentle or firm");
+        if (profile.Tug is { } tug && !Enum.IsDefined(tug)) Err("profile.tug must be light, strong or heavy");
+        if (profile.RequiresChoice)
+        {
+            if (profile.Tug is null) Err("profile.tug is required for hookset selection");
+            if (profile.Tug == TugClass.Light && profile.Hookset != HookChoice.Gentle)
+                Err("light tugs require a gentle hookset");
+            if (profile.Tug == TugClass.Strong && profile.Hookset != HookChoice.Firm)
+                Err("strong tugs require a firm hookset");
+        }
+
         if (f.FormatVersion != CurrentFormatVersion)
             Err($"formatVersion is {f.FormatVersion}, expected {CurrentFormatVersion}");
         if (!IdPattern().IsMatch(f.Id ?? ""))
