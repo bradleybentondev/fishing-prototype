@@ -187,18 +187,34 @@ public sealed class FishingSession(IReadOnlyList<FishDefinition> roster, Fishing
         return 0.4 + 0.5 * species + 0.3 * individual;
     }
 
-    // Overlapping ranges give players a clue without identifying the species.
-    public static string TugFor(FishDefinition fish) => fish.SizeCm.Max switch
+    /// <summary>The tug a bite shows: authored in the fish's bite profile, or by maximum size when it has none.</summary>
+    public static Tug TugOf(FishDefinition fish) => fish.Bite?.Tug ?? DefaultTug(fish);
+
+    /// <summary>The tug's wire name, as BiteSignal carries it.</summary>
+    public static string TugFor(FishDefinition fish) => TugOf(fish).ToString();
+
+    /// <summary>
+    /// The range a bite-clue wait is drawn from, before chum. Fish without an authored profile get a
+    /// band of the tuning window by their size-based tug; the bands overlap so the delay stays a clue.
+    /// </summary>
+    public static WaitRange WaitRangeFor(FishDefinition fish, FishingTuning tuning)
     {
-        <= 40 => "Light", <= 85 => "Strong", _ => "Heavy"
+        if (fish.Bite is { } bite) return bite.WaitSeconds;
+        double min = tuning.MinWaitSeconds, span = tuning.MaxWaitSeconds - min;
+        double offset = DefaultTug(fish) switch { Tug.Light => 0, Tug.Strong => .2, _ => .4 };
+        return new(min + span * offset, min + span * (offset + .6));
+    }
+
+    private static Tug DefaultTug(FishDefinition fish) => fish.SizeCm.Max switch
+    {
+        <= 40 => Tug.Light, <= 85 => Tug.Strong, _ => Tug.Heavy
     };
 
     private double WaitFor(FishDefinition fish)
     {
-        double min = tuning.MinWaitSeconds, max = tuning.MaxWaitSeconds;
-        if (!tuning.BiteClues) return Range(min, max);
-        double offset = TugFor(fish) switch { "Light" => 0, "Strong" => .2, _ => .4 };
-        return min + (max - min) * (offset + Range(0, .6));
+        if (!tuning.BiteClues) return Range(tuning.MinWaitSeconds, tuning.MaxWaitSeconds);
+        var wait = WaitRangeFor(fish, tuning);
+        return Range(wait.Min, wait.Max);
     }
 
     private void StartWait(double extra)

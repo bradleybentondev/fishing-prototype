@@ -21,7 +21,8 @@ public static class ContentHash
             foreach (var m in f.MainFactors) sb.Append(m.Kind).Append('=').Append(m.Is).Append('x').Append(N(m.Multiplier)).Append(';');
             sb.Append('|');
             foreach (var m in f.MinorModifiers) sb.Append(m.Kind).Append('=').Append(m.Is).Append('x').Append(N(m.Multiplier)).Append(';');
-            sb.Append('|').Append(N(f.SizeCm.Min)).Append('-').Append(N(f.SizeCm.Max)).Append('|').Append(f.SellValue).Append('\n');
+            sb.Append('|').Append(N(f.SizeCm.Min)).Append('-').Append(N(f.SizeCm.Max)).Append('|').Append(f.SellValue).Append('|')
+              .Append(f.Bite is { } b ? $"{b.Tug}:{N(b.WaitSeconds.Min)}-{N(b.WaitSeconds.Max)}" : "-").Append('\n');
         }
         // FNV-1a, 64 bit: stable across runs and machines, unlike string.GetHashCode.
         ulong hash = 14695981039346656037;

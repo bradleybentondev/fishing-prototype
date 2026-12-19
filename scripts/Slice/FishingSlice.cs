@@ -740,12 +740,7 @@ public partial class FishingSlice : Node3D
             world.SetWeather(all[(Array.IndexOf(all, world.Weather) + 1) % all.Length]);
         }
         else if (Input.IsActionJustPressed(SliceInput.DebugTime)) world.AdvanceHours(1);
-        else if (Input.IsActionJustPressed(SliceInput.DebugSeason))
-            world.SeasonOverride = world.SeasonOverride switch
-            {
-                null => Season.Spring, Season.Spring => Season.Summer, Season.Summer => Season.Autumn,
-                Season.Autumn => Season.Winter, _ => null,
-            };
+        else if (Input.IsActionJustPressed(SliceInput.DebugSeason)) world.CycleSeasonOverride();
         else if (Input.IsActionJustPressed(SliceInput.DebugTide))
             world.TideOverride = world.TideOverride switch
             {
