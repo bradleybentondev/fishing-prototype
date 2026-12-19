@@ -29,7 +29,7 @@ public partial class Lake : Node3D
     private readonly Label3D[] names = new Label3D[2];
     private readonly ImmediateMesh[] threads = new ImmediateMesh[2];
     private readonly string[] players = ["Host", "Guest"];
-    private double nextInput, nextFrame, clock, charge, deadline;
+    private double nextInput, nextFrame, clock, charge, deadline, nextHello;
     private bool charging, previous, offline;
     private int bait;
     private int Seat => host == null ? 1 : 0;
@@ -90,7 +90,8 @@ public partial class Lake : Node3D
             players[1] = SteamFriends.GetPersonaName();
             status.Text = "Waiting for host…";
             deadline = clock + 20;
-            Send(new Hello(ProtocolLimits.ProtocolVersion, LakeHost.Build, 0));
+            nextHello = 0; // _Process sends it, and again each second until the host answers
+
         });
         create.Pressed += () =>
         {
@@ -214,6 +215,13 @@ public partial class Lake : Node3D
                 }
             }
             if (host == null && clock > deadline) { Leave("Host timed out"); return; }
+            // Steam may deliver our first packet before the host sees us in the lobby; it drops that one.
+            // Keep saying Hello until the first frame with our rod arrives.
+            if (host == null && frame == null && clock >= nextHello)
+            {
+                nextHello = clock + 1;
+                Send(new Hello(ProtocolLimits.ProtocolVersion, LakeHost.Build, 0));
+            }
         }
         if (host != null)
         {

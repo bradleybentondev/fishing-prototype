@@ -30,18 +30,25 @@ public record LakePacket(ulong Lobby, LakeFrame? Frame = null, LakeNotice? Notic
 public sealed class LakeHost(IReadOnlyList<FishDefinition> roster, Random random, ulong owner)
 {
     public const string Build = "lake-1";
+
+    /// <summary>
+    /// Extra seconds on the guest's bite window. The host's own seat reacts with no delay; the guest sees the bite
+    /// a frame plus one trip late and its hook needs another trip, so without slack the guest seat misses more.
+    /// 0.25 s covers about a 300 ms round trip.
+    /// </summary>
+    public double GuestBiteSlackSeconds { get; init; } = 0.25;
     public WorldState World { get; } = new(random);
     public event Action<LakeNotice>? Published;
     public ulong Guest { get; private set; }
     private readonly HostMessageGate gate = new();
-    private readonly Rod left = new(roster, random, -2);
+    private readonly Rod left = new(roster, random, -2, new FishingTuning { BiteClues = true });
     private Rod? right;
     private double clock;
     private long sequence;
 
-    private sealed class Rod(IReadOnlyList<FishDefinition> fish, Random rng, float x)
+    private sealed class Rod(IReadOnlyList<FishDefinition> fish, Random rng, float x, FishingTuning tuning)
     {
-        public readonly FishingSession Sim = new(fish, new FishingTuning { BiteClues = true }, rng);
+        public readonly FishingSession Sim = new(fish, tuning, rng);
         public readonly List<FishingEvent> Events = [];
         public float X = x, Direction;
         public double MoveUntil, ReelUntil, Wait;
@@ -69,7 +76,11 @@ public sealed class LakeHost(IReadOnlyList<FishDefinition> roster, Random random
         {
             if (hello != new Hello(ProtocolLimits.ProtocolVersion, Build, 0)) return GateVerdict.Dropped;
             Guest = member;
-            right ??= new(roster, random, 2);
+            right ??= new(roster, random, 2, new FishingTuning
+            {
+                BiteClues = true,
+                BiteWindowSeconds = new FishingTuning().BiteWindowSeconds + GuestBiteSlackSeconds,
+            });
             gate.MarkGreeted(member);
         }
         else if (Guest == member && right != null) Apply(right, 1, result.Message!);

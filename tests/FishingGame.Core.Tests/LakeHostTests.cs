@@ -104,4 +104,37 @@ public class LakeHostTests
         Assert.Null(LakePacket.Read(new LakePacket(1, lake.Tick(.01)).Encode(), 2));
         Assert.Null(LakePacket.Read([1,2,3], 1));
     }
+
+    /// <summary>Casts for a seat until its line bites, recasting after "nothing biting". Returns the frame at the bite.</summary>
+    private static LakeFrame UntilBiting(LakeHost lake, int seat, Action cast)
+    {
+        cast();
+        for (int i = 0; i < 4000; i++)
+        {
+            var f = lake.Tick(.05);
+            var a = seat == 0 ? f.Left : f.Right!;
+            if (a.State == FishingState.Biting) return f;
+            if (a.State == FishingState.Idle && i % 40 == 39) cast(); // CastRequest is limited to 1/s
+        }
+        throw new Xunit.Sdk.XunitException("never bit");
+    }
+
+    [Fact]
+    public void The_guest_seat_gets_bite_slack_for_the_round_trip_and_the_host_seat_does_not()
+    {
+        // A hook 1.0 s after the bite: past the 0.9 s window, inside 0.9 + 0.25.
+        var guestLake = NewLake();
+        GateVerdict Guest(IClientMessage m) => guestLake.Receive(new(2, MessageCodec.Encode(m)), 2);
+        Guest(Hello);
+        UntilBiting(guestLake, 1, () => Guest(Cast));
+        for (int i = 0; i < 20; i++) guestLake.Tick(.05);
+        Guest(new HookSet());
+        Assert.Equal(FishingState.Reeling, guestLake.Tick(.05).Right!.State);
+
+        var hostLake = NewLake();
+        UntilBiting(hostLake, 0, () => hostLake.Local(Cast));
+        for (int i = 0; i < 20; i++) hostLake.Tick(.05);
+        hostLake.Local(new HookSet());
+        Assert.NotEqual(FishingState.Reeling, hostLake.Tick(.05).Left.State);
+    }
 }
