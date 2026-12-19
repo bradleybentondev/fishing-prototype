@@ -26,11 +26,11 @@ public sealed class Lobby
     public Lobby(int seed = 1, double oneWayDelay = 0, double biteSlack = 0.25)
     {
         Hub.OneWayDelaySeconds = oneWayDelay;
-        Host = new GameHost(Hub.Connect(HostId), Roster, new Random(seed))
+        Host = new GameHost(Hub.Connect(HostId), Roster, new Random(seed),
+            new FishingTuning { Windows = new BiteWindows { GuestExtraSeconds = biteSlack } })
         {
             RandomSpotEvents = false,
             UtcNow = () => Summer,
-            BiteSlackSeconds = biteSlack,
         };
     }
 

@@ -128,7 +128,8 @@ public partial class Lake : Node3D
         var fish = FishDatabase.LoadAll();
         if (fish.Count == 0) { Leave("Missing fish data"); return; }
         if (net != null) net.Channel = (int)(lobby.m_SteamID & 0x7fffffff);
-        session = new LakeSession(transport, ownerId, fish, offline ? new Random(31) : new Random());
+        session = new LakeSession(transport, ownerId, fish, offline ? new Random(31) : new Random(),
+            transport.LocalId == ownerId ? FishDatabase.LoadBiteWindows() : null);
         var client = session.Client;
         int Index(ulong id) => id == ownerId ? 0 : 1;
         client.ChatReceived += m => Message(Index(m.PlayerId), m.Text);

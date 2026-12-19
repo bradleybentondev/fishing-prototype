@@ -68,11 +68,7 @@ public sealed class GameHost
     /// <summary>Real UTC time for season, tide and moon. Tests can pin it.</summary>
     public Func<DateTime> UtcNow { get; init; } = () => DateTime.UtcNow;
 
-    /// <summary>
-    /// Extra seconds added to the bite window to cover the round trip: a remote player sees the bite late
-    /// and their hook arrives late. Zero for a purely local game.
-    /// </summary>
-    public double BiteSlackSeconds { get; init; } = 0.25;
+    /// <summary>The local seat uses the base window. Remote seats get extra reaction time.</summary>
     public ulong? LocalPlayerId { get; init; }
     public LakeBank? Bank { get; init; }
 
@@ -207,7 +203,7 @@ public sealed class GameHost
         if (_players.ContainsKey(id)) return;
 
         _gate.MarkGreeted(id);
-        var tuning = id == LocalPlayerId ? _tuning : _tuning with { BiteWindowSeconds = _tuning.BiteWindowSeconds + BiteSlackSeconds };
+        var tuning = _tuning with { RemoteSeat = id != LocalPlayerId };
         var player = new Player(id, new FishingSession(_roster, tuning, _rng)) { LastMoveAt = _now };
         if (Bank != null) { player.X = Bank.StartX(id); player.Z = LakeBank.Z; }
         _players[id] = player;

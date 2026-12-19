@@ -15,6 +15,18 @@ An automatic reel takes 0.65 seconds. It ignores reel input, can be cancelled an
 
 An explicit tug overrides the size fallback. When bite clues are enabled it also selects the current overlapping delay range. Choice requires an explicit tug. The JSON spelling for the heaviest tug is `heavy`.
 
+## Adjusting bite windows
+
+Edit [data/bite-windows.json](../data/bite-windows.json) on the host and restart the scene. All values are in seconds. No rebuild is needed when launching the source project. The host decides the deadline for everyone.
+
+| Key | Default | Applies to |
+| --- | ---: | --- |
+| timedSeconds | 0.9 | Simple and fight-only fish |
+| choiceSeconds | 1.5 | Gentle or Firm choice, with or without tension |
+| guestExtraSeconds | 0.25 | Added once to either window for remote players |
+
+For example, changing only choiceSeconds to 1.8 gives the host 1.8 seconds and guests 2.05 seconds. These are reaction windows after a bite. They do not change the wait for a bite or the duration of the fight. Both base times must be positive. The guest bonus can be zero. Missing keys use defaults. An invalid file logs a warning and uses defaults for all three values.
+
 ## Integration and ownership
 
 - Dev B owns profile validation, FishingSession transitions, the response controls and fixtures in #19. Coordinate species data and timing with #5, hookset feedback with #24 and tension tuning with #25.

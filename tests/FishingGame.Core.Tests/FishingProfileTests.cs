@@ -6,6 +6,47 @@ namespace FishingGame.Core.Tests;
 
 public class FishingProfileTests
 {
+    [Theory]
+    [InlineData(false, false, .9)]
+    [InlineData(false, true, 1.15)]
+    [InlineData(true, false, 1.5)]
+    [InlineData(true, true, 1.75)]
+    public void Bite_expires_at_the_configured_deadline(bool choice, bool guest, double expected)
+    {
+        AssertWindow(new BiteWindows(), choice, guest, expected);
+        var custom = BiteWindows.Parse("""{"timedSeconds":1.2,"choiceSeconds":2,"guestExtraSeconds":0.4}""");
+        AssertWindow(custom, choice, guest, (choice ? 2 : 1.2) + (guest ? .4 : 0));
+    }
+
+    private static void AssertWindow(BiteWindows windows, bool choice, bool guest, double expected)
+    {
+        var fish = Fixture(choice ? """{"tug":"strong","hookset":"firm"}""" : "{}").Fish!;
+        var hub = new LoopbackHub();
+        var host = new GameHost(hub.Connect(1), [fish], new Random(2), new FishingTuning { Windows = windows })
+        {
+            LocalPlayerId = 2
+        };
+        ulong id = guest ? 3UL : 2UL;
+        var client = new GameClient(hub.Connect(id), 1, [fish]);
+        host.AddMember(id);
+        client.Connect();
+        client.Cast(0, .5, "worm");
+        for (int i = 0; i < 500 && host.LineState(id) != FishingState.Biting; i++) host.Tick(.025);
+        Assert.Equal(FishingState.Biting, host.LineState(id));
+        host.Tick(expected - .001);
+        Assert.Equal(FishingState.Biting, host.LineState(id));
+        host.Tick(.002);
+        Assert.Equal(FishingState.Idle, host.LineState(id));
+    }
+
+    [Theory]
+    [InlineData("""{"choiceSeconds":0}""")]
+    [InlineData("""{"timedSeconds":-1}""")]
+    [InlineData("""{"guestExtraSeconds":-0.1}""")]
+    [InlineData("""{"choiceSecond":2}""")]
+    public void Invalid_timing_edits_do_not_silently_change_play(string json) =>
+        Assert.Throws<System.Text.Json.JsonException>(() => BiteWindows.Parse(json));
+
     private static FishLoadResult Fixture(string profile)
     {
         const string template = """

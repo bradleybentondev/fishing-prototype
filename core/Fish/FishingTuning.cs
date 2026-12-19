@@ -18,7 +18,8 @@ public sealed record FishingTuning
     public double NothingBitesSeconds { get; init; } = 12;
 
     /// <summary>Time to react to a bite before the fish lets go.</summary>
-    public double BiteWindowSeconds { get; init; } = 0.9;
+    public BiteWindows Windows { get; init; } = new();
+    public bool RemoteSeat { get; init; }
 
     /// <summary>Hooking during the wait spooks the fish and restarts the wait at this fraction of the minimum or more.</summary>
     public double SpookExtraSeconds { get; init; } = 2;

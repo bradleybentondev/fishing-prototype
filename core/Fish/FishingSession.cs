@@ -126,7 +126,7 @@ public sealed class FishingSession(IReadOnlyList<FishDefinition> roster, Fishing
                     break;
                 }
                 State = FishingState.Biting;
-                _timer = tuning.BiteWindowSeconds;
+                _timer = tuning.Windows.Duration(_pendingFish.Profile.RequiresChoice, tuning.RemoteSeat);
                 events.Add(new(FishingEventKind.Bite, _pendingFish));
                 break;
 

@@ -39,7 +39,7 @@ public sealed class LakeSession
     public string? Failure => Client.RejectedReason ??
         ((!Client.Welcomed && elapsed >= 20) || (Client.Welcomed && Client.SilenceSeconds >= 12) ? "Host timed out" : null);
 
-    public LakeSession(ITransport net, ulong owner, IReadOnlyList<FishDefinition> fish, Random rng)
+    public LakeSession(ITransport net, ulong owner, IReadOnlyList<FishDefinition> fish, Random rng, BiteWindows? windows = null)
     {
         Bank = new(owner);
         X = Bank.StartX(net.LocalId);
@@ -47,7 +47,7 @@ public sealed class LakeSession
         {
             var hub = new LoopbackHub();
             var server = new ListenTransport(hub.Connect(0), net);
-            host = new GameHost(server, fish, rng, new FishingTuning { BiteClues = true }, Build)
+            host = new GameHost(server, fish, rng, new FishingTuning { BiteClues = true, Windows = windows ?? new() }, Build)
             {
                 Bank = Bank, LocalPlayerId = owner, RandomSpotEvents = false
             };
