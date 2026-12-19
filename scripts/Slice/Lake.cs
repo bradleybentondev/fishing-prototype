@@ -4,44 +4,190 @@ using FishingGame.Core.Game;
 using FishingGame.Core.World;
 using FishingGame.Core.Fish;
 using FishingGame.Core.Net;
+using FishingGame.Core.Progression;
+using FishingGame.Core.Social;
 using FishingGame.Data;
 using FishingGame.Net;
 using Godot;
-using Steamworks;
 
 namespace FishingGame.Slice;
 
+/// <summary>
+/// The shared lake: up to 12 anglers side by side along the north bank, each in their own lane. Bodies, floats,
+/// lines and name labels are made when a player appears and freed when they leave. A browser lists friends' lakes
+/// and a player list shows everyone with their catch count.
+/// </summary>
 public partial class Lake : Node3D
 {
+    /// <summary>One angler's 3D parts. Created when they join, freed when they leave.</summary>
+    private sealed class PlayerView
+    {
+        public Node3D Body = null!, Float = null!;
+        public MeshInstance3D ThreadNode = null!;
+        public ImmediateMesh Thread = null!;
+        public Label3D Name = null!;
+        public readonly List<StandardMaterial3D> Tinted = [];
+        public int Seat = -1;
+        public string Label = "";
+        public bool Hidden;
+    }
+
+    /// <summary>One line of the player list. Actions holds the per-player buttons; HostActions only shows while hosting.</summary>
+    private sealed class PlayerRow
+    {
+        public HBoxContainer Row = null!, Actions = null!, HostActions = null!;
+        public ColorRect Swatch = null!;
+        public Label Name = null!, Catches = null!;
+        public Button Mute = null!, Block = null!;
+        public int Seat = -1, Count = -1;
+        public string Text = "";
+        public bool Muted, Blocked;
+    }
+
+    /// <summary>What the world shows in place of a blocked player's Steam name.</summary>
+    private const string HostRemovedReason = "Removed by host";
+    private static readonly Color HiddenTint = new(1, 1, 1, .45f);
+
+    private static readonly string[] SeatColors =
+    [
+        "ff9854", "cf98ef", "4fc3f7", "81c784", "ffd54f", "f06292",
+        "a1887f", "90a4ae", "ba68c8", "4db6ac", "e57373", "aed581",
+    ];
+
+    private static readonly LobbyVisibility[] VisibilityChoices =
+        [LobbyVisibility.FriendsOnly, LobbyVisibility.Private, LobbyVisibility.Public];
+
     private SteamTransport? net;
-    private CallResult<LobbyCreated_t>? created;
-    private CallResult<LobbyEnter_t>? joined;
-    private CSteamID lobby, owner;
+    private SteamLobbyPlatform? platform;
+    private LobbyLifecycle? lobby;
+    private LobbyBrowser? browser;
     private LakeSession? session, smokeGuest;
-    private readonly BiteSignal?[] signals = new BiteSignal?[2];
-    private readonly int[] catches = new int[2];
+    private ChatFilter chatFilter = ChatFilter.Empty;
+    private SocialFilter social = new();
+    private readonly ConfirmationDialog confirm = new();
+    private Action? pendingConfirm;
+    private IReadOnlyList<FishDefinition> roster = [];
+    private readonly Dictionary<ulong, BiteSignal> signals = [];
+    private readonly CatchTally catches = new();
+    private readonly Dictionary<ulong, string> names = [];
+    private readonly Dictionary<ulong, PlayerView> views = [];
+    private readonly Dictionary<ulong, PlayerRow> rows = [];
+    private readonly List<ulong> scratch = [];
     private readonly Queue<string> lines = new();
     private readonly Label status = new(), log = new(), prompt = new();
     private readonly LineEdit code = new() { PlaceholderText = "Friend's lobby ID", MaxLength = 20 };
     private readonly LineEdit chat = new() { PlaceholderText = "Chat · Enter to send", MaxLength = 120 };
-    private readonly Button create = new() { Text = "Host friends" }, join = new() { Text = "Join" };
-    private readonly Node3D[] bodies = new Node3D[2], floats = new Node3D[2];
-    private readonly Label3D[] names = new Label3D[2];
-    private readonly ImmediateMesh[] threads = new ImmediateMesh[2];
-    private readonly string[] players = ["Host", "Guest"];
-    private double clock, charge, landedAt;
-    private bool charging, previous, offline;
+    private readonly Button create = new() { Text = "Host" }, join = new() { Text = "Join" };
+    private readonly OptionButton visibility = new();
+    private readonly CheckBox hostNoSpoilers = new() { Text = "No spoilers" };
+    private readonly CheckBox filterNoSpoilers = new() { Text = "No-spoilers rooms only" };
+    private readonly CheckBox filterRegion = new() { Text = "My region only" };
+    private readonly Button refresh = new() { Text = "Refresh" };
+    private readonly PanelContainer browserPanel = new(), playersPanel = new();
+    private readonly VBoxContainer browserRows = new(), playerRows = new();
+    private readonly Label browserEmpty = new(), playersTitle = new();
+    private double clock, charge, landedAt, nameClock;
+    private bool charging, previous, offline, busy, rowsDirty, cancelSent, previousSeasonKey;
     private bool smokeHostFirm, smokeGuestFirm;
     private int bait;
-    private int Seat => session?.Hosting == true ? 0 : 1;
+
+    private ulong LocalId => session?.Client.Id ?? 0;
 
     public override void _Ready()
     {
         BuildLake();
+        BuildUi();
+        bool choiceOnly = OS.GetCmdlineUserArgs().Contains("--lake-smoke-choice");
+        roster = choiceOnly ? ChoiceSmokeRoster() : FishDatabase.LoadAll();
+        chatFilter = ChatWords.Load();
+        offline = choiceOnly || OS.GetCmdlineUserArgs().Contains("--lake-smoke");
+        // The smoke test never touches the player's real block list.
+        social = offline ? new SocialFilter() : SocialFilter.Load(ProjectSettings.GlobalizePath("user://blocks.json"));
+        if (social.Status is LoadStatus.RecoveredFromCorrupt or LoadStatus.TooNew)
+            GD.PushWarning($"Block list could not be read ({social.Status}); starting with an empty list");
+        if (offline)
+        {
+            // The two-seat room: the host and one guest on a private loopback network.
+            var hub = new LoopbackHub();
+            StartSession(hub.Connect(1), 1, 2);
+            if (session == null) { GetTree().Quit(1); return; }
+            session.AddMember(2);
+            smokeGuest = new LakeSession(hub.Connect(2), 1, roster, new Random(2), chatFilter: chatFilter);
+            return;
+        }
+        if (!SteamBootstrap.Start(out var error)) { status.Text = error; return; }
+        var steam = new SteamLobbyPlatform();
+        var hash = ContentHash.Of(roster);
+        var room = new LobbyLifecycle(steam, LakeSession.Build, hash);
+        var transport = new SteamTransport(id => room.IsMember(id) && id != steam.LocalId);
+        platform = steam;
+        lobby = room;
+        net = transport;
+        var finder = new LobbyBrowser(steam, LakeSession.Build, new LobbyCompat(LakeSession.Build, ProtocolLimits.ProtocolVersion, hash));
+        browser = finder;
+        finder.Changed += RebuildBrowser;
+        room.StateChanged += state => Busy(state is LobbyState.Creating or LobbyState.Joining);
+        room.Failed += reason => { if (session != null) Leave(reason); else status.Text = reason; };
+        // A3 host handoff: when the owner leaves, Steam picks a new owner and every client follows it. HostLeft is now
+        // only raised when nobody owns the lobby any more.
+        room.MigrateHost = true;
+        room.HostLeft += Leave;
+        room.OwnerChanged += newOwner =>
+        {
+            if (session == null) return;
+            var bans = LobbyMetadata.DecodeBans(steam.GetData(room.LobbyId, LobbyMetadata.Bans));
+            session.HandOff(newOwner, bans, room.Members);
+            // HandOff already loaded the bans; the new owner only has to keep the metadata in step from now on.
+            if (session.Hosting) StartModeration(steam, room, room.LobbyId, session, loadBans: false);
+            status.Text = session.Hosting ? "The host left · you are hosting now" : "The host left · reconnecting to " + Shown(newOwner);
+        };
+        // A banned Steam ID that Steam lets back in is still given a Hello slot: the host answers it with Kicked(banned)
+        // and removes it, so the player learns why. It never gets a seat, so it is never in Others and never drawn.
+        room.MemberJoined += id => { names[id] = Resolve(id); session?.AddMember(id); };
+        room.MemberLeft += (id, _) =>
+        {
+            catches.Left(id); // left the Steam lobby: their count goes, whoever is hosting
+            if (session?.Hosting != true) return;
+            session.RemoveMember(id);
+            net?.ClosePeer(id);
+        };
+        room.Entered += (id, hosting) =>
+        {
+            var local = steam.LocalId;
+            names[local] = Resolve(local);
+            if (!hosting) status.Text = "Waiting for host…";
+            StartSession(transport, hosting ? local : room.OwnerId, ProtocolLimits.MaxPlayers);
+            if (hosting && session != null) StartModeration(steam, room, id, session);
+        };
+        create.Pressed += () =>
+            room.Create(ProtocolLimits.MaxPlayers, VisibilityChoices[Math.Max(0, visibility.Selected)], hostNoSpoilers.ButtonPressed);
+        join.Pressed += () =>
+        {
+            code.ReleaseFocus();
+            room.Join(code.Text);
+        };
+        visibility.ItemSelected += index => room.SetVisibility(VisibilityChoices[(int)index]);
+        hostNoSpoilers.Toggled += on => room.SetNoSpoilers(on);
+        refresh.Pressed += () => finder.Refresh();
+        filterNoSpoilers.Toggled += _ => ApplyBrowserFilter();
+        filterRegion.Toggled += _ => ApplyBrowserFilter();
+        status.Text = "Steam ready · Host, pick a friend's lake or paste a lobby ID";
+        GD.Print("Lake Steam ready");
+        finder.Refresh();
+    }
+
+    private void BuildUi()
+    {
         var layer = new CanvasLayer();
         AddChild(layer);
-        var panel = new PanelContainer { Position = new Vector2(14, 12) };
-        layer.AddChild(panel);
+        var root = new Control { MouseFilter = Control.MouseFilterEnum.Ignore };
+        layer.AddChild(root);
+        root.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+
+        // Left: hosting, joining by ID, chat and status.
+        var panel = new PanelContainer();
+        root.AddChild(panel);
+        panel.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.TopLeft, Control.LayoutPresetMode.Minsize, 12);
         var box = new VBoxContainer();
         panel.AddChild(box);
         var bar = new HBoxContainer();
@@ -50,11 +196,22 @@ public partial class Lake : Node3D
         code.CustomMinimumSize = new Vector2(205, 0);
         var copy = new Button { Text = "Copy ID" };
         bar.AddChild(copy);
-        copy.Pressed += () => { if (lobby.IsValid()) DisplayServer.ClipboardSet(lobby.m_SteamID.ToString()); };
+        copy.Pressed += () => { if (lobby?.InLobby == true) DisplayServer.ClipboardSet(lobby.LobbyId.ToString()); };
         var leave = new Button { Text = "Leave" };
         bar.AddChild(leave);
         leave.Pressed += () => Leave("Left lake");
-        foreach (var b in new[] { create, join, copy, leave }) b.FocusMode = Control.FocusModeEnum.None;
+        var options = new HBoxContainer();
+        box.AddChild(options);
+        visibility.AddItem("Friends only");
+        visibility.AddItem("Private (ID only)");
+        visibility.AddItem("Public");
+        visibility.SetItemDisabled(2, !LobbyDiscovery.PublicRoomsEnabled);
+        visibility.SetItemTooltip(2, "Public rooms open after safety review (#15)");
+        visibility.TooltipText = "Who can find your lake. Public rooms open after safety review (#15)";
+        hostNoSpoilers.TooltipText = "Ask players not to share what they find";
+        options.AddChild(visibility);
+        options.AddChild(hostNoSpoilers);
+        foreach (var b in new BaseButton[] { create, join, copy, leave, visibility, hostNoSpoilers }) b.FocusMode = Control.FocusModeEnum.None;
         box.AddChild(status);
         box.AddChild(prompt);
         box.AddChild(log);
@@ -66,137 +223,234 @@ public partial class Lake : Node3D
             chat.Clear();
             chat.ReleaseFocus();
         };
-        var args = OS.GetCmdlineUserArgs();
-        bool choiceOnly = args.Contains("--lake-smoke-choice");
-        offline = choiceOnly || args.Contains("--lake-smoke");
-        if (offline)
+
+        // Right: the lake browser before joining, the player list after.
+        var column = new VBoxContainer { GrowHorizontal = Control.GrowDirection.Begin };
+        root.AddChild(column);
+        column.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.TopRight, Control.LayoutPresetMode.Minsize, 12);
+        column.AddChild(browserPanel);
+        column.AddChild(playersPanel);
+
+        var browse = new VBoxContainer();
+        browserPanel.AddChild(browse);
+        var head = new HBoxContainer();
+        browse.AddChild(head);
+        head.AddChild(new Label { Text = "Friends' lakes", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
+        head.AddChild(refresh);
+        browse.AddChild(filterNoSpoilers);
+        browse.AddChild(filterRegion);
+        browserEmpty.Text = "Press Refresh to look for friends' lakes";
+        browse.AddChild(browserEmpty);
+        var scroll = new ScrollContainer
         {
-            var fish = choiceOnly ? ChoiceSmokeRoster() : FishDatabase.LoadAll();
-            var hub = new LoopbackHub();
-            StartSession(hub.Connect(1), 1, fish);
-            if (session == null) { GetTree().Quit(1); return; }
-            session.SetGuest(2);
-            smokeGuest = new LakeSession(hub.Connect(2), 1, fish, new Random(2));
-            return;
+            CustomMinimumSize = new Vector2(340, 150),
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+        };
+        browse.AddChild(scroll);
+        browserRows.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        scroll.AddChild(browserRows);
+        foreach (var b in new BaseButton[] { refresh, filterNoSpoilers, filterRegion }) b.FocusMode = Control.FocusModeEnum.None;
+        browserPanel.Visible = false;
+
+        var players = new VBoxContainer();
+        playersPanel.AddChild(players);
+        players.AddChild(playersTitle);
+        players.AddChild(playerRows);
+        playersPanel.Visible = false;
+
+        AddChild(confirm);
+        confirm.DialogAutowrap = true;
+        confirm.MinSize = new Vector2I(380, 0);
+        confirm.Confirmed += () =>
+        {
+            var action = pendingConfirm;
+            pendingConfirm = null;
+            action?.Invoke();
+        };
+        confirm.Canceled += () => pendingConfirm = null;
+    }
+
+    /// <summary>Asks first; the action runs only on OK. While the dialog is open the lake ignores gameplay keys.</summary>
+    private void Ask(string title, string text, string okText, Action action)
+    {
+        pendingConfirm = action;
+        confirm.Title = title;
+        confirm.DialogText = text;
+        confirm.OkButtonText = okText;
+        confirm.PopupCentered();
+    }
+
+    private void Busy(bool value)
+    {
+        busy = value;
+        create.Disabled = join.Disabled = value;
+        if (value) status.Text = "Connecting…";
+        RebuildBrowser();
+    }
+
+    private void ApplyBrowserFilter()
+    {
+        if (browser == null) return;
+        browser.Filter = browser.Filter with
+        {
+            NoSpoilersOnly = filterNoSpoilers.ButtonPressed,
+            Region = filterRegion.ButtonPressed ? platform?.LocalRegion : null,
+        };
+    }
+
+    private void RebuildBrowser()
+    {
+        foreach (var child in browserRows.GetChildren())
+        {
+            browserRows.RemoveChild(child);
+            child.QueueFree();
         }
-        if (!SteamBootstrap.Start(out var error)) { status.Text = error; return; }
-        net = new SteamTransport(id => lobby.IsValid() && id == Other());
-        created = CallResult<LobbyCreated_t>.Create((result, failed) =>
+        if (browser == null) return;
+        refresh.Disabled = browser.Busy;
+        browserEmpty.Text = browser.Busy ? "Searching…" : browser.Listings.Count == 0 ? "No friends are hosting a lake right now" : "";
+        browserEmpty.Visible = browserEmpty.Text.Length > 0;
+        foreach (var listing in browser.Listings)
         {
-            Busy(false);
-            if (failed || result.m_eResult != EResult.k_EResultOK) { status.Text = "Could not host"; return; }
-            lobby = new(result.m_ulSteamIDLobby);
-            owner = SteamUser.GetSteamID();
-            SteamMatchmaking.SetLobbyData(lobby, LobbyMetadata.GameKey, LakeSession.Build);
-            players[0] = SteamFriends.GetPersonaName();
-            StartSession(net, net.LocalId);
-        });
-        joined = CallResult<LobbyEnter_t>.Create((result, failed) =>
-        {
-            Busy(false);
-            if (failed || result.m_EChatRoomEnterResponse != 1) { status.Text = "Could not join. Check friendship and ID."; return; }
-            lobby = new(result.m_ulSteamIDLobby);
-            owner = SteamMatchmaking.GetLobbyOwner(lobby);
-            if (owner == SteamUser.GetSteamID() || SteamMatchmaking.GetLobbyData(lobby, LobbyMetadata.GameKey) != LakeSession.Build)
-            { Leave("Wrong lobby or version"); return; }
-            players[0] = SteamFriends.GetFriendPersonaName(owner);
-            players[1] = SteamFriends.GetPersonaName();
-            status.Text = "Waiting for host…";
-            StartSession(net, owner.m_SteamID);
-        });
-        create.Pressed += () =>
-        {
-            if (lobby.IsValid()) return;
-            Busy(true);
-            created.Set(SteamMatchmaking.CreateLobby(ELobbyType.k_ELobbyTypeFriendsOnly, 2));
-        };
-        join.Pressed += () =>
-        {
-            if (lobby.IsValid() || !ulong.TryParse(code.Text.Trim(), out var id) || !new CSteamID(id).IsLobby()) return;
-            code.ReleaseFocus();
-            Busy(true);
-            joined.Set(SteamMatchmaking.JoinLobby(new CSteamID(id)));
-        };
-        status.Text = "Steam ready · Host or paste a friend's lobby ID";
-        GD.Print("Lake Steam ready");
+            var row = new HBoxContainer();
+            browserRows.AddChild(row);
+            row.AddChild(new Label
+            {
+                Text = listing.Describe(),
+                SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+                TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
+                CustomMinimumSize = new Vector2(240, 0),
+            });
+            var go = new Button { Text = "Join", Disabled = busy || lobby?.InLobby == true, FocusMode = Control.FocusModeEnum.None };
+            var id = listing.LobbyId;
+            go.Pressed += () => lobby?.Join(id);
+            row.AddChild(go);
+        }
     }
 
-    private void Busy(bool busy)
+    private void StartSession(ITransport transport, ulong ownerId, int maxPlayers)
     {
-        create.Disabled = join.Disabled = busy;
-        if (busy) status.Text = "Connecting…";
-    }
-
-    private void StartSession(ITransport transport, ulong ownerId, IReadOnlyList<FishDefinition>? roster = null)
-    {
-        var fish = roster ?? FishDatabase.LoadAll();
-        if (fish.Count == 0) { Leave("Missing fish data"); return; }
-        if (net != null) net.Channel = (int)(lobby.m_SteamID & 0x7fffffff);
-        session = new LakeSession(transport, ownerId, fish, offline ? new Random(31) : new Random(),
-            transport.LocalId == ownerId ? FishDatabase.LoadBiteWindows() : null);
+        if (roster.Count == 0) { Leave("Missing fish data"); return; }
+        if (net != null) net.Channel = (int)(lobby!.LobbyId & 0x7fffffff);
+        session = new LakeSession(transport, ownerId, roster, offline ? new Random(31) : new Random(), maxPlayers, chatFilter,
+            FishDatabase.LoadBiteWindows());
         var client = session.Client;
-        int Index(ulong id) => id == ownerId ? 0 : 1;
-        client.ChatReceived += m => Message(Index(m.PlayerId), m.Text);
-        client.BiteReceived += m => signals[Index(m.PlayerId)] = m;
-        client.OwnNews += e => News(Seat, e);
-        client.OtherNews += (id, e) => News(Index(id), e);
-        client.Refused += m => Message(Seat, $"Request refused · {m.Code}");
-        client.PlayerLeft += _ => { catches[1] = 0; signals[1] = null; };
+        client.Social = social;
+        names[client.Id] = Resolve(client.Id);
+        client.ChatReceived += m => Message(m.PlayerId, m.Text);
+        client.BiteReceived += m => signals[m.PlayerId] = m;
+        client.OwnNews += e => News(client.Id, e);
+        client.OtherNews += News;
+        client.Refused += m =>
+        {
+            if (m.For == MessageType.VoteKick && m.Code == RejectCode.NotAllowed)
+                Notice("You can't vote to remove that player");
+            else Message(client.Id, $"Request refused · {m.Code}");
+        };
+        client.PlayerLeft += Forget;
+        catches.Watch(client);
     }
 
-    private void News(int seat, FishingEvent e)
+    /// <summary>A player left: free their body, row and counters.</summary>
+    private void Forget(ulong id)
     {
-        if (e.Kind == FishingEventKind.Cast) signals[seat] = null;
-        if (seat == Seat && e.Kind is (FishingEventKind.Landed or FishingEventKind.TooEarly)) landedAt = clock;
+        catches.Left(id);
+        names.Remove(id);
+        DropView(id);
+    }
+
+    /// <summary>
+    /// A player is missing from the roster, which can be for a moment (a host handoff rebuilds it as players greet the
+    /// new host): free the body and row but keep their catch count until they really leave.
+    /// </summary>
+    private void DropView(ulong id)
+    {
+        signals.Remove(id);
+        RemoveView(id);
+    }
+
+    /// <summary>The name shown for a player in the roster, on the bank and in dialogs: a placeholder if blocked.</summary>
+    private string Shown(ulong id) => id == LocalId ? NameFor(id) : social.DisplayName(id, NameFor(id));
+
+    /// <summary>The owner keeps the ban list in lobby metadata, so it survives a host handoff and a restart.</summary>
+    private void StartModeration(SteamLobbyPlatform steam, LobbyLifecycle room, ulong lobbyId, LakeSession lake,
+        bool loadBans = true)
+    {
+        // Before the lobby's members are added, so a banned ID that is already in the lobby is refused from the start.
+        if (loadBans) lake.LoadBans(LobbyMetadata.DecodeBans(steam.GetData(lobbyId, LobbyMetadata.Bans)));
+        lake.BansChanged += bans =>
+        {
+            if (room.Hosting) steam.SetData(lobbyId, LobbyMetadata.Bans, LobbyMetadata.EncodeBans(bans));
+        };
+    }
+
+    private string Resolve(ulong id)
+    {
+        var name = platform?.NameOf(id) ?? (id == 1 ? "Host" : "Guest " + id);
+        return string.IsNullOrWhiteSpace(name) ? "Player" : name;
+    }
+
+    private string NameFor(ulong id) => names.TryGetValue(id, out var name) ? name : names[id] = Resolve(id);
+
+    private void News(ulong id, FishingEvent e)
+    {
+        if (e.Kind == FishingEventKind.Cast) signals.Remove(id);
+        if (id == LocalId && e.Kind is (FishingEventKind.Landed or FishingEventKind.TooEarly)) landedAt = clock;
         if (e.Kind == FishingEventKind.Caught && e.Fish != null)
         {
-            catches[seat]++;
-            var clue = signals[seat] is { } s ? $" · {s.Tug} tug after {s.Seconds:0.0}s" : "";
-            Message(seat, $"caught {e.Fish.Name} · {e.SizeCm:0.0} cm{clue}");
+            var clue = signals.TryGetValue(id, out var s) ? $" · {s.Tug} tug after {s.Seconds:0.0}s" : "";
+            Message(id, $"caught {e.Fish.Name} · {e.SizeCm:0.0} cm{clue}");
         }
         if (e.Kind is FishingEventKind.Missed or FishingEventKind.GotAway or FishingEventKind.LineSnapped
             or FishingEventKind.TooEarly or FishingEventKind.NothingBiting)
-            Message(seat, $"Fishing ended · {e.Kind}");
+            Message(id, $"Fishing ended · {e.Kind}");
     }
 
-    private ulong Other()
+    private void Message(ulong id, string text)
     {
-        for (int i = 0; i < SteamMatchmaking.GetNumLobbyMembers(lobby); i++)
-        {
-            var id = SteamMatchmaking.GetLobbyMemberByIndex(lobby, i).m_SteamID;
-            if (id != net!.LocalId) return id;
-        }
-        return 0;
+        // Nothing from a blocked or muted player reaches the log, fishing news included.
+        if (id != LocalId && social.IsHidden(id)) return;
+        Notice(NameFor(id) + " · " + text);
     }
 
-    private void Message(int seat, string text)
+    private void Notice(string text)
     {
-        lines.Enqueue(players[seat] + " · " + text.ReplaceLineEndings(" "));
+        lines.Enqueue(text.ReplaceLineEndings(" "));
         if (lines.Count > 4) lines.Dequeue();
         log.Text = string.Join("\n", lines);
     }
 
     private void Leave(string reason)
     {
-        if (lobby.IsValid()) SteamMatchmaking.LeaveLobby(lobby);
-        lobby = CSteamID.Nil;
+        if (net != null)
+        {
+            if (session?.Hosting == true)
+                foreach (var id in session.Members) if (id != LocalId) net.ClosePeer(id);
+            if (lobby is { Hosting: false, OwnerId: not 0 }) net.ClosePeer(lobby.OwnerId);
+        }
+        lobby?.Leave(reason);
         session = null;
-        Array.Clear(signals);
-        Array.Clear(catches);
+        signals.Clear();
+        catches.Clear();
+        names.Clear();
+        scratch.Clear();
+        scratch.AddRange(views.Keys);
+        foreach (var id in scratch) RemoveView(id);
         charging = previous = false;
+        confirm.Hide();
+        pendingConfirm = null;
         lines.Clear();
         log.Text = prompt.Text = "";
         status.Text = reason;
         chat.Clear();
         chat.ReleaseFocus();
-        for (int i = 0; i < 2; i++) { bodies[i].Hide(); floats[i].Hide(); threads[i].ClearSurfaces(); }
+        browser?.Refresh();
     }
 
     public override void _ExitTree()
     {
-        if (lobby.IsValid()) SteamMatchmaking.LeaveLobby(lobby);
-        created?.Dispose();
-        joined?.Dispose();
+        browser?.Dispose();
+        lobby?.Dispose();
+        platform?.Dispose();
         net?.Dispose();
         if (!offline) SteamBootstrap.Stop();
     }
@@ -204,19 +458,15 @@ public partial class Lake : Node3D
     public override void _Process(double delta)
     {
         clock += delta;
-        if (!offline) SteamBootstrap.Tick();
-        if (session == null) return;
         if (!offline)
         {
-            if (SteamMatchmaking.GetLobbyOwner(lobby) != owner) { Leave("Host left"); return; }
-            if (session.Hosting)
-            {
-                var id = Other();
-                if (session.Peer != id && id != 0)
-                    players[1] = SteamFriends.GetFriendPersonaName(new CSteamID(id));
-                session.SetGuest(id);
-            }
+            SteamBootstrap.Tick();
+            lobby?.Tick(delta);
+            browser?.Tick(delta);
         }
+        browserPanel.Visible = browser != null && session == null;
+        playersPanel.Visible = session?.Client.Welcomed == true;
+        if (session == null) return;
         smokeGuest?.Tick(delta);
         session.Tick(Math.Min(.1, delta));
         if (session.Failure is { } reason) { Leave(reason); return; }
@@ -224,17 +474,19 @@ public partial class Lake : Node3D
         if (!c.Welcomed) return;
         var world = c.World;
         var now = DateTime.UtcNow;
-        c.Others.TryGetValue(session.Peer, out var other);
-        status.Text = (Seat == 0 ? "Host" : "Guest") +
-            $" · {world.SeasonAt(now)}{(world.SeasonOverride is null ? "" : " (debug)")}   {WorldState.FormatTime(world.TimeOfDayHours)}   {world.Weather}   {world.MoonAt(now)}" +
-            (other == null ? " · Waiting for friend" : "");
-        DrawRod(Seat, session.X - LakeBank.Center, c.Line);
-        DrawRod(1 - Seat, (other?.X ?? LakeBank.Center) - LakeBank.Center, other?.Line);
+        status.Text = $"Seat {c.Seat + 1} · {c.Others.Count + 1}/{ProtocolLimits.MaxPlayers} anglers · " +
+            $"{world.SeasonAt(now)}{(world.SeasonOverride is null ? "" : " (debug)")}   {WorldState.FormatTime(world.TimeOfDayHours)}   {world.Weather}   {world.MoonAt(now)}" +
+            (lobby?.Note is { } note ? " · " + note : "") +
+            (c.Others.Count == 0 ? " · Waiting for friends" : "");
+        RefreshNames(delta);
+        SyncPlayers(c);
         if (smokeGuest != null)
         {
             SmokeInput(c, ref smokeHostFirm);
             SmokeInput(smokeGuest.Client, ref smokeGuestFirm);
-            if (catches[0] > 0 && catches[1] > 0 && other != null && signals[0] != null && signals[1] != null)
+            if (catches[c.Id] > 0 && catches[smokeGuest.Client.Id] > 0
+                && c.Others.ContainsKey(smokeGuest.Client.Id) && signals.ContainsKey(c.Id) && signals.ContainsKey(smokeGuest.Client.Id)
+                && c.Seat == 0 && smokeGuest.Client.Seat == 1)
             {
                 GD.Print("LAKE: PASS, both seats caught fish through GameHost");
                 GetTree().Quit();
@@ -242,6 +494,17 @@ public partial class Lake : Node3D
             else if (clock > 120) { GD.PushError("Lake smoke timed out"); GetTree().Quit(1); }
         }
         else Controls(session, Math.Min(.1, delta));
+    }
+
+    /// <summary>Steam names can arrive late or change, so they are read again now and then.</summary>
+    private void RefreshNames(double delta)
+    {
+        nameClock += delta;
+        if (nameClock < 2) return;
+        nameClock = 0;
+        scratch.Clear();
+        scratch.AddRange(names.Keys);
+        foreach (var id in scratch) names[id] = Resolve(id);
     }
 
     private static IReadOnlyList<FishDefinition> ChoiceSmokeRoster() =>
@@ -285,7 +548,7 @@ public partial class Lake : Node3D
     {
         var client = lake.Client;
         var me = client.Line;
-        bool typing = chat.HasFocus() || code.HasFocus();
+        bool typing = chat.HasFocus() || code.HasFocus() || confirm.Visible;
         bool held = Input.IsKeyPressed(Key.Space);
         bool press = held && !previous;
         previous = held;
@@ -318,7 +581,7 @@ public partial class Lake : Node3D
         client.SetReeling(!typing && held && me.State == FishingState.Reeling);
         float dir = typing || charging ? 0 : Input.IsKeyPressed(Key.A) ? -1 : Input.IsKeyPressed(Key.D) ? 1 : 0;
         lake.Walk(dir, dt);
-        var clue = signals[Seat];
+        signals.TryGetValue(client.Id, out var clue);
         prompt.Text = me.State switch
         {
             FishingState.Idle when charging => $"Release Space to cast  {charge:P0}  ·  {Target(lake.X, charge)}",
@@ -330,7 +593,6 @@ public partial class Lake : Node3D
             _ => "Casting…"
         };
     }
-    private bool cancelSent, previousSeasonKey;
 
     private static string Target(float x, double power)
     {
@@ -338,22 +600,232 @@ public partial class Lake : Node3D
         return spots.Count == 0 ? "Open water" : string.Join(", ", spots);
     }
 
-    private void DrawRod(int index, float x, LineView? a)
+    /// <summary>Makes a body for each new player, moves everyone, and frees the bodies of players who are gone.</summary>
+    private void SyncPlayers(GameClient c)
     {
-        var line = threads[index];
-        line.ClearSurfaces();
-        bodies[index].Visible = a != null;
-        floats[index].Visible = a != null && a.State != FishingState.Idle;
-        if (a == null) return;
-        bodies[index].Position = new Vector3(x, 0, 0);
-        names[index].Text = $"{players[index]} · {catches[index]}";
-        if (!floats[index].Visible) return;
+        var bank = session!.Bank;
+        Present(c.Id, c.Seat, session.X, c.Line);
+        foreach (var (id, other) in c.Others) Present(id, bank.SeatAt(other.X), other.X, other.Line);
+        scratch.Clear();
+        foreach (var id in views.Keys) if (id != c.Id && !c.Others.ContainsKey(id)) scratch.Add(id);
+        foreach (var id in scratch) DropView(id);
+        if (rowsDirty) SortRows();
+    }
+
+    private void Present(ulong id, int seat, float x, LineView line)
+    {
+        if (!views.TryGetValue(id, out var view)) view = AddView(id);
+        if (seat >= 0 && seat != view.Seat) SetSeat(id, view, seat);
+        int count = catches[id];
+        var name = Shown(id);
+        bool hidden = id != LocalId && social.IsHidden(id);
+        DrawRod(view, x - LakeBank.Center, line, name, count, hidden);
+        UpdateRow(id, name, count);
+    }
+
+    private void SetSeat(ulong id, PlayerView view, int seat)
+    {
+        view.Seat = seat;
+        var color = new Color(SeatColors[seat % SeatColors.Length]);
+        foreach (var material in view.Tinted) material.AlbedoColor = color;
+        if (rows.TryGetValue(id, out var row))
+        {
+            row.Seat = seat;
+            row.Swatch.Color = color;
+        }
+        rowsDirty = true;
+    }
+
+    private PlayerView AddView(ulong id)
+    {
+        var view = new PlayerView { Body = new Node3D() };
+        views[id] = view;
+        AddChild(view.Body);
+        var body = Shape(view.Body, new CapsuleMesh { Radius = .46f, Height = 1.65f }, new(0, .85f, 0), "ffffff");
+        view.Tinted.Add((StandardMaterial3D)body.MaterialOverride);
+        for (int side = -1; side <= 1; side += 2)
+        {
+            var ear = Shape(view.Body, new SphereMesh { Radius = .17f, Height = .34f }, new(.29f * side, 1.58f, 0), "ffffff");
+            view.Tinted.Add((StandardMaterial3D)ear.MaterialOverride);
+        }
+        Shape(view.Body, new CylinderMesh { TopRadius = .03f, BottomRadius = .05f, Height = 1.6f }, new(.28f, 1.35f, -.55f), "734531").RotationDegrees = new(-40, 0, 0);
+        view.Name = new Label3D
+        {
+            Position = new(0, 2.35f, 0),
+            Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
+            PixelSize = .01f,
+            NoDepthTest = true,
+        };
+        view.Body.AddChild(view.Name);
+        view.Float = new Node3D { Visible = false };
+        AddChild(view.Float);
+        var bobber = Shape(view.Float, new SphereMesh { Radius = .23f, Height = .46f }, Vector3.Zero, "ffffff");
+        view.Tinted.Add((StandardMaterial3D)bobber.MaterialOverride);
+        view.Thread = new ImmediateMesh();
+        view.ThreadNode = new MeshInstance3D { Mesh = view.Thread };
+        AddChild(view.ThreadNode);
+        AddRow(id);
+        return view;
+    }
+
+    private void RemoveView(ulong id)
+    {
+        if (views.Remove(id, out var view))
+        {
+            view.Body.QueueFree();
+            view.Float.QueueFree();
+            view.ThreadNode.QueueFree();
+        }
+        if (rows.Remove(id, out var row))
+        {
+            playerRows.RemoveChild(row.Row);
+            row.Row.QueueFree();
+        }
+        playersTitle.Text = $"Anglers {rows.Count}/{ProtocolLimits.MaxPlayers}";
+    }
+
+    private void DrawRod(PlayerView view, float x, LineView a, string name, int count, bool hidden)
+    {
+        var thread = view.Thread;
+        thread.ClearSurfaces();
+        view.Body.Position = new Vector3(x, 0, 0);
+        var label = (name.Length > 12 ? name[..11] + "…" : name) + " · " + count;
+        if (label != view.Label) view.Name.Text = view.Label = label;
+        if (hidden != view.Hidden)
+        {
+            view.Hidden = hidden;
+            view.Name.Modulate = hidden ? HiddenTint : Colors.White;
+        }
+        view.Float.Visible = a.State != FishingState.Idle;
+        if (!view.Float.Visible) return;
         float z = (float)((a.LandZ - LakeBank.Z) * (a.State is FishingState.Reeling or FishingState.AutoReeling ? 1 - a.Progress : 1));
-        floats[index].Position = new(a.LandX - LakeBank.Center, a.State == FishingState.Biting ? .45f : .12f, z);
-        line.SurfaceBegin(Godot.Mesh.PrimitiveType.Lines);
-        line.SurfaceAddVertex(new(x + .28f, 1.9f, -1));
-        line.SurfaceAddVertex(floats[index].Position);
-        line.SurfaceEnd();
+        view.Float.Position = new(a.LandX - LakeBank.Center, a.State == FishingState.Biting ? .45f : .12f, z);
+        thread.SurfaceBegin(Godot.Mesh.PrimitiveType.Lines);
+        thread.SurfaceAddVertex(new(x + .28f, 1.9f, -1));
+        thread.SurfaceAddVertex(view.Float.Position);
+        thread.SurfaceEnd();
+    }
+
+    private void AddRow(ulong id)
+    {
+        var row = new PlayerRow
+        {
+            Row = new HBoxContainer(),
+            Swatch = new ColorRect { CustomMinimumSize = new Vector2(12, 12), SizeFlagsVertical = Control.SizeFlags.ShrinkCenter },
+            Name = new Label { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, CustomMinimumSize = new Vector2(150, 0), TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis },
+            Catches = new Label { HorizontalAlignment = HorizontalAlignment.Right, CustomMinimumSize = new Vector2(34, 0) },
+            Actions = new HBoxContainer(),
+            HostActions = new HBoxContainer { Visible = false },
+        };
+        row.Row.AddChild(row.Swatch);
+        row.Row.AddChild(row.Name);
+        row.Row.AddChild(row.Catches);
+        row.Row.AddChild(row.Actions);
+        row.Row.AddChild(row.HostActions);
+        playerRows.AddChild(row.Row);
+        rows[id] = row;
+        playersTitle.Text = $"Anglers {rows.Count}/{ProtocolLimits.MaxPlayers}";
+        OnPlayerRowAdded(id, row.Actions);
+    }
+
+    /// <summary>
+    /// Per-player buttons for every angler but yourself: Mute, Block, Report and Vote for everyone, and Kick and Ban
+    /// in HostActions, which shows only while this player is the host. Blocks and mutes are local; Report opens the
+    /// player's Steam profile; nothing but a vote or a host kick is ever sent to the host.
+    /// </summary>
+    protected virtual void OnPlayerRowAdded(ulong id, HBoxContainer actions)
+    {
+        if (id == LocalId || !rows.TryGetValue(id, out var row)) return;
+        row.Mute = ActionButton(actions, "Mute", "Hide this player's chat until you quit");
+        row.Block = ActionButton(actions, "Block", "Hide this player everywhere, permanently");
+        var report = ActionButton(actions, "Report", "Open their Steam profile to report them");
+        var vote = ActionButton(actions, "Vote", "Vote to remove this player; more than half of the others must agree");
+        var kick = ActionButton(row.HostActions, "Kick", "Remove this player. They can rejoin");
+        var ban = ActionButton(row.HostActions, "Ban", "Remove this player for good");
+
+        row.Mute.Pressed += () =>
+        {
+            if (social.IsMuted(id)) social.Unmute(id);
+            else social.Mute(id);
+        };
+        row.Block.Pressed += () =>
+        {
+            if (social.IsBlocked(id)) { social.Unblock(id); return; }
+            Ask("Block player", $"Block {NameFor(id)}? You won't see their chat or name in any lake until you unblock them.",
+                "Block", () =>
+                {
+                    social.Block(id);
+                    if (social.SaveFailed) Notice("Couldn't save your block list; it applies until you quit");
+                });
+        };
+        report.Pressed += () => platform?.OpenProfile(id);
+        vote.Pressed += () =>
+        {
+            session?.Client.VoteKick(id);
+            Notice($"You voted to remove {Shown(id)}");
+        };
+        kick.Pressed += () => Ask("Kick player", $"Remove {Shown(id)} from this lake? They can rejoin.", "Kick",
+            () => RemovePlayer(id, ban: false));
+        ban.Pressed += () => Ask("Ban player", $"Ban {Shown(id)}? They can't rejoin this lake.", "Ban",
+            () => RemovePlayer(id, ban: true));
+    }
+
+    private static Button ActionButton(Container parent, string text, string tooltip)
+    {
+        // Focus stays off so a click never takes Space (cast) away from the lake.
+        var button = new Button { Text = text, TooltipText = tooltip, FocusMode = Control.FocusModeEnum.None };
+        button.AddThemeFontSizeOverride(ThemeFontSizeName, 12);
+        parent.AddChild(button);
+        return button;
+    }
+
+    private static readonly StringName ThemeFontSizeName = "font_size";
+
+    private void RemovePlayer(ulong id, bool ban)
+    {
+        var name = Shown(id);
+        if (session?.Kick(id, HostRemovedReason, ban) == true) Notice($"{(ban ? "Banned" : "Removed")} {name}");
+    }
+
+    private void UpdateRow(ulong id, string name, int count)
+    {
+        if (!rows.TryGetValue(id, out var row)) return;
+        bool muted = id != LocalId && social.IsMuted(id), blocked = id != LocalId && social.IsBlocked(id);
+        // A blocked player's name is already the placeholder; Unblock on the row brings the real one back.
+        var text = name + (id == LocalId ? " (you)" : blocked ? "" : muted ? " (muted)" : "");
+        if (text != row.Text)
+        {
+            row.Text = text;
+            row.Name.Text = text;
+        }
+        if (muted != row.Muted || blocked != row.Blocked)
+        {
+            row.Muted = muted;
+            row.Blocked = blocked;
+            // Grey the player, not the buttons: Unmute and Unblock must stay easy to read.
+            var tint = muted || blocked ? HiddenTint : Colors.White;
+            row.Swatch.Modulate = row.Name.Modulate = row.Catches.Modulate = tint;
+            if (row.Mute != null) row.Mute.Text = muted ? "Unmute" : "Mute";
+            if (row.Block != null) row.Block.Text = blocked ? "Unblock" : "Block";
+        }
+        row.HostActions.Visible = session?.Hosting == true && id != LocalId;
+        if (count == row.Count) return;
+        row.Count = count;
+        row.Catches.Text = count.ToString();
+    }
+
+    /// <summary>Rows follow seat order, never Steam's member order.</summary>
+    private void SortRows()
+    {
+        rowsDirty = false;
+        scratch.Clear();
+        scratch.AddRange(rows.Keys);
+        scratch.Sort((a, b) =>
+        {
+            int bySeat = rows[a].Seat.CompareTo(rows[b].Seat);
+            return bySeat != 0 ? bySeat : a.CompareTo(b);
+        });
+        for (int i = 0; i < scratch.Count; i++) playerRows.MoveChild(rows[scratch[i]].Row, i);
     }
 
     private static MeshInstance3D Shape(Node parent, Godot.Mesh mesh, Vector3 pos, string color)
@@ -365,7 +837,8 @@ public partial class Lake : Node3D
 
     private void BuildLake()
     {
-        var camera = new Camera3D { Position = new(0, 11, 11), Current = true, Fov = 59 };
+        // Twelve lanes span 28 m of bank, so the camera is set by width: every lane stays in view at any aspect ratio.
+        var camera = new Camera3D { Position = new(0, 14, 17), Current = true, Fov = 71, KeepAspect = Camera3D.KeepAspectEnum.Width };
         AddChild(camera);
         camera.LookAt(new(0, 0, -7));
         AddChild(new DirectionalLight3D { RotationDegrees = new(-50, -30, 0), ShadowEnabled = true });
@@ -380,22 +853,6 @@ public partial class Lake : Node3D
         {
             float h = 4 + i*i%5;
             Shape(this, new CylinderMesh { TopRadius = 0, BottomRadius = 2, Height = h }, new(i*2.6f, h/2, -27+i%3), i%2==0 ? "28665a" : "3a826d");
-        }
-        for (int i = 0; i < 2; i++)
-        {
-            bodies[i] = new Node3D { Visible = false };
-            AddChild(bodies[i]);
-            string color = i == 0 ? "ff9854" : "cf98ef";
-            Shape(bodies[i], new CapsuleMesh { Radius = .46f, Height = 1.65f }, new(0,.85f,0), color);
-            for (int side = -1; side <= 1; side += 2)
-                Shape(bodies[i], new SphereMesh { Radius = .17f, Height = .34f }, new(.29f*side,1.58f,0), color);
-            Shape(bodies[i], new CylinderMesh { TopRadius=.03f, BottomRadius=.05f, Height=1.6f }, new(.28f,1.35f,-.55f), "734531").RotationDegrees = new(-40,0,0);
-            names[i] = new Label3D { Position = new(0,2.35f,0), Billboard = BaseMaterial3D.BillboardModeEnum.Enabled, PixelSize=.012f };
-            bodies[i].AddChild(names[i]);
-            floats[i] = Shape(this, new SphereMesh { Radius=.23f, Height=.46f }, Vector3.Zero, i == 0 ? "ff5722" : "f189ff");
-            floats[i].Hide();
-            threads[i] = new ImmediateMesh();
-            AddChild(new MeshInstance3D { Mesh = threads[i] });
         }
     }
 }

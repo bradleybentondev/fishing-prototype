@@ -2,7 +2,7 @@
 
 Target a 30-minute session that two friends choose to keep playing. Use [GitHub issues](https://github.com/bradleybentondev/fishing-prototype/issues) for assignments and current status. The checklists below describe scope. Live Steam sign-off belongs to [#8](https://github.com/bradleybentondev/fishing-prototype/issues/8).
 
-The solo slice and Steam lake both run GameHost and GameClient. LakeSession connects the local seat over loopback and the guest via Steam. Extend the shared binary MessageCodec and ServerCodec. Keep both PCs on the same revision and use the lake-2 lobby tag.
+The solo slice and Steam lake both run GameHost and GameClient. LakeSession connects the local seat over loopback and the guest via Steam. Extend the shared binary MessageCodec and ServerCodec. Keep both PCs on the same revision and use the lake-3 lobby tag.
 
 ## Claim work
 

@@ -30,6 +30,9 @@ public class FishingProfileTests
         var client = new GameClient(hub.Connect(id), 1, [fish]);
         host.AddMember(id);
         client.Connect();
+        host.Tick(0);
+        client.Tick(0);
+        Assert.True(client.Welcomed);
         client.Cast(0, .5, "worm");
         for (int i = 0; i < 500 && host.LineState(id) != FishingState.Biting; i++) host.Tick(.025);
         Assert.Equal(FishingState.Biting, host.LineState(id));

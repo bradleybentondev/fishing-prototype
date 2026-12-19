@@ -23,7 +23,8 @@ public sealed class Lobby
     public List<GameClient> Clients { get; } = [];
     public List<BotPlayer> Bots { get; } = [];
 
-    public Lobby(int seed = 1, double oneWayDelay = 0, double biteSlack = 0.25)
+    public Lobby(int seed = 1, double oneWayDelay = 0, double biteSlack = 0.25, ChatFilter? chatFilter = null,
+        ulong? localPlayerId = null)
     {
         Hub.OneWayDelaySeconds = oneWayDelay;
         Host = new GameHost(Hub.Connect(HostId), Roster, new Random(seed),
@@ -31,6 +32,8 @@ public sealed class Lobby
         {
             RandomSpotEvents = false,
             UtcNow = () => Summer,
+            ChatFilter = chatFilter,
+            LocalPlayerId = localPlayerId,
         };
     }
 

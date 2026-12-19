@@ -23,7 +23,7 @@ public sealed class WorldState(Random rng, double startHour = 8)
     /// spot events only change when the host says so.
     /// </summary>
     public bool IsMirror { get; init; }
-    private bool _mirrorAfterRain;
+    private double _mirrorAfterRainEnds;
 
     /// <summary>Weather is re-rolled every this many in-game hours.</summary>
     public double WeatherHours { get; init; } = 2;
@@ -59,7 +59,16 @@ public sealed class WorldState(Random rng, double startHour = 8)
     public event Action<SpotEvent>? SpotEventStarted;
 
     /// <summary>Raining now, or rain ended within AfterRainHours. Rivers run murky and some fish feed.</summary>
-    public bool AfterRain => IsMirror ? _mirrorAfterRain : IsRainy(Weather) || _hoursSinceRain <= AfterRainHours;
+    public bool AfterRain => IsRainy(Weather) || TotalHours < AfterRainEndsAtHour;
+
+    /// <summary>
+    /// The TotalHours at which the after-rain window ends: infinity while it rains, 0 when there is no window. It is on
+    /// the shared clock, so a mirror and a new host after a handoff end the window at the same moment as the old host.
+    /// </summary>
+    public double AfterRainEndsAtHour => IsMirror ? _mirrorAfterRainEnds
+        : IsRainy(Weather) ? double.PositiveInfinity
+        : double.IsFinite(_hoursSinceRain) ? TotalHours + AfterRainHours - _hoursSinceRain
+        : 0;
 
     public void Tick(double dtSeconds)
     {
@@ -100,12 +109,12 @@ public sealed class WorldState(Random rng, double startHour = 8)
         AddSpotEvent(new SpotEvent(WorldEvent.Chum, water, x, z, ChumRadius, TotalHours + ChumHours, tier, byPlayer));
 
     /// <summary>Mirror only: takes the host's clock, weather and debug overrides.</summary>
-    public void ApplySync(double totalHours, double timeOfDay, Weather weather, bool afterRain,
+    public void ApplySync(double totalHours, double timeOfDay, Weather weather, double afterRainEndsAtHour,
         Season? season, Tide? tide, MoonPhase? moon)
     {
         TotalHours = totalHours;
         TimeOfDayHours = timeOfDay;
-        _mirrorAfterRain = afterRain;
+        _mirrorAfterRainEnds = afterRainEndsAtHour;
         SeasonOverride = season;
         TideOverride = tide;
         MoonOverride = moon;
@@ -113,10 +122,40 @@ public sealed class WorldState(Random rng, double startHour = 8)
         _spotEvents.RemoveAll(e => e.EndsAtHour <= TotalHours);
     }
 
-    /// <summary>Mirror only: adds a spot event the host started.</summary>
-    public void ApplySpotEvent(SpotEvent e)
+    /// <summary>
+    /// Mirror only: adds a spot event the host started. An identical event already here is not added again (a rejoin or
+    /// a new host sends every live event once more). Returns whether the event is new.
+    /// </summary>
+    public bool ApplySpotEvent(SpotEvent e)
     {
-        if (e.EndsAtHour > TotalHours) AddSpotEvent(e);
+        if (e.EndsAtHour <= TotalHours || _spotEvents.Contains(e)) return false;
+        AddSpotEvent(e);
+        return true;
+    }
+
+    /// <summary>
+    /// Host handoff: sets the clock, weather, rain memory, debug overrides and live spot events exactly, as the new
+    /// host copies them from the world it had been mirroring. The after-rain window keeps its original end
+    /// (afterRainEndsAtHour, on the same clock as totalHours; 0 for none). Raises no events, because nobody is listening yet and
+    /// a replayed chum slick must not look like a new throw. Works on a host's world and on a mirror.
+    /// </summary>
+    public void Restore(double totalHours, double timeOfDay, Weather weather, double afterRainEndsAtHour,
+        Season? season, Tide? tide, MoonPhase? moon, IEnumerable<SpotEvent> spotEvents)
+    {
+        TotalHours = Math.Max(0, totalHours);
+        TimeOfDayHours = ((timeOfDay % 24) + 24) % 24;
+        Weather = weather;
+        _mirrorAfterRainEnds = afterRainEndsAtHour;
+        // Hours since rain that make the window end at the same hour as before: AfterRainHours - (hours left).
+        _hoursSinceRain = !IsRainy(weather) && double.IsFinite(afterRainEndsAtHour) && afterRainEndsAtHour > TotalHours
+            ? AfterRainHours - (afterRainEndsAtHour - TotalHours)
+            : double.PositiveInfinity;
+        _hoursUntilWeather = WeatherHours;
+        SeasonOverride = season;
+        TideOverride = tide;
+        MoonOverride = moon;
+        _spotEvents.Clear();
+        foreach (var e in spotEvents) if (e.EndsAtHour > TotalHours) _spotEvents.Add(e);
     }
 
     /// <summary>Chum slick radius in meters and how long it lasts in in-game hours.</summary>
