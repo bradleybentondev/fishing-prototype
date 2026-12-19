@@ -88,7 +88,7 @@ public partial class Lake : Node3D
     private readonly VBoxContainer browserRows = new(), playerRows = new();
     private readonly Label browserEmpty = new(), playersTitle = new();
     private double clock, charge, landedAt, nameClock;
-    private bool charging, previous, offline, busy, rowsDirty, cancelSent;
+    private bool charging, previous, offline, busy, rowsDirty, cancelSent, previousSeasonKey;
     private int bait;
 
     private ulong LocalId => session?.Client.Id ?? 0;
@@ -460,7 +460,7 @@ public partial class Lake : Node3D
         var world = c.World;
         var now = DateTime.UtcNow;
         status.Text = $"Seat {c.Seat + 1} · {c.Others.Count + 1}/{ProtocolLimits.MaxPlayers} anglers · " +
-            $"{world.SeasonAt(now)}   {WorldState.FormatTime(world.TimeOfDayHours)}   {world.Weather}   {world.MoonAt(now)}" +
+            $"{world.SeasonAt(now)}{(world.SeasonOverride is null ? "" : " (debug)")}   {WorldState.FormatTime(world.TimeOfDayHours)}   {world.Weather}   {world.MoonAt(now)}" +
             (lobby?.Note is { } note ? " · " + note : "") +
             (c.Others.Count == 0 ? " · Waiting for friends" : "");
         RefreshNames(delta);
@@ -509,6 +509,9 @@ public partial class Lake : Node3D
         bool held = Input.IsKeyPressed(Key.Space);
         bool press = held && !previous;
         previous = held;
+        bool seasonKey = Input.IsKeyPressed(Key.F3);
+        if (seasonKey && !previousSeasonKey && !typing) lake.CycleSeason();
+        previousSeasonKey = seasonKey;
         if (typing) { charging = false; if (Input.IsKeyPressed(Key.Escape)) { chat.ReleaseFocus(); code.ReleaseFocus(); } }
         else
         {
@@ -539,7 +542,7 @@ public partial class Lake : Node3D
         prompt.Text = me.State switch
         {
             FishingState.Idle when charging => $"Release Space to cast  {charge:P0}  ·  {Target(lake.X, charge)}",
-            FishingState.Idle => $"A/D walk   1/2 bait ({Baits.All[bait]})   Hold Space to cast",
+            FishingState.Idle => $"A/D walk   1/2 bait ({Baits.All[bait]})   Hold Space to cast" + (lake.Hosting ? "   F3 season" : ""),
             FishingState.Waiting => $"Waiting {clock - landedAt:0.0}s  ·  Esc to reel in",
             FishingState.Biting => $"{clue?.Tug} tug after {clue?.Seconds:0.0}s  ·  Press Space!",
             FishingState.Reeling => $"{(me.Thrashing || me.WindingUp ? "Release!" : "Hold Space")}   Tension {me.Tension:P0}   Landed {me.Progress:P0}",

@@ -215,6 +215,18 @@ public sealed class LakeSession
         host.RemoveMember(id);
     }
 
+    /// <summary>
+    /// Debug: the host steps the season both seats fish in (real calendar, spring … winter, real calendar).
+    /// The guest gets it with the next world sync. Returns false for the guest, who cannot change the world.
+    /// </summary>
+    public bool CycleSeason()
+    {
+        if (host == null) return false;
+        host.World.CycleSeasonOverride();
+        host.SyncWorldNow();
+        return true;
+    }
+
     public void Walk(float direction, double dt)
     {
         if (!Client.Welcomed || Client.Line.State != FishingState.Idle) return;

@@ -74,6 +74,25 @@ public class LakeSessionTests
     }
 
     [Fact]
+    public void Host_season_key_reaches_both_seats_and_the_guest_cannot_change_it()
+    {
+        host.AddMember(2);
+        Tick(40);
+        Assert.True(guest.Client.Welcomed);
+        Assert.Null(guest.Client.World.SeasonOverride);
+
+        Assert.False(guest.CycleSeason());
+        Assert.True(host.CycleSeason());
+        Tick(4);
+        Assert.Equal(Season.Spring, host.Client.World.SeasonOverride);
+        Assert.Equal(Season.Spring, guest.Client.World.SeasonOverride);
+
+        for (int i = 0; i < 4; i++) host.CycleSeason();
+        Tick(4);
+        Assert.Null(guest.Client.World.SeasonOverride);
+    }
+
+    [Fact]
     public void Wrong_content_gets_an_explicit_rejection()
     {
         var other = new LakeSession(hub.Connect(3), 1, Lobby.Roster.Skip(1).ToList(), new Random());
