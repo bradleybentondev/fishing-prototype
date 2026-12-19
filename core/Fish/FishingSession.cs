@@ -8,13 +8,16 @@ public sealed record FishingEvent(FishingEventKind Kind, FishDefinition? Fish = 
 
 /// <summary>
 /// One player's line, from cast to catch. Pure rules with no engine code, so the host can run it
-/// for every player later. The catch is rolled at bite time from the conditions captured at the cast.
+/// for every player later. The catch is rolled when the wait starts from the conditions captured at the cast.
 ///
 /// The fight: the fish alternates between thrashing and resting. Reel while it rests to gain line;
 /// reeling while it thrashes builds tension fast and snaps the line. Letting go releases tension but the fish swims off.
 /// </summary>
-public sealed class FishingSession(IReadOnlyList<FishDefinition> roster, FishingTuning tuning, Random rng)
+public sealed class FishingSession(ICatchRoller roller, FishingTuning tuning, Random rng)
 {
+    public FishingSession(IReadOnlyList<FishDefinition> roster, FishingTuning tuning, Random rng)
+        : this(new LocalCatchRoller(roster, rng), tuning, rng) { }
+
     public const double AutoReelSeconds = 0.65;
     private double _timer;
     private double _phaseTimer;
@@ -72,7 +75,7 @@ public sealed class FishingSession(IReadOnlyList<FishDefinition> roster, Fishing
                     break;
                 }
                 HookedFish = _pendingFish;
-                HookedSizeCm = FishOdds.RollSizeCm(HookedFish!, rng);
+                HookedSizeCm = roller.RollSizeCm(HookedFish!);
                 events.Add(new(FishingEventKind.Hooked, HookedFish, HookedSizeCm));
                 if (!HookedFish.Profile.Tension)
                 {
@@ -232,20 +235,12 @@ public sealed class FishingSession(IReadOnlyList<FishDefinition> roster, Fishing
         <= 40 => TugClass.Light, <= 85 => TugClass.Strong, _ => TugClass.Heavy
     };
 
-    private double WaitFor(FishDefinition fish)
-    {
-        if (!tuning.BiteClues) return Range(tuning.MinWaitSeconds, tuning.MaxWaitSeconds);
-        var wait = WaitRangeFor(fish, tuning);
-        return Range(wait.Min, wait.Max);
-    }
-
     private void StartWait(double extra)
     {
         State = FishingState.Waiting;
-        _pendingFish = FishOdds.Roll(roster, _conditions!, rng);
-        _timer = _pendingFish is null
-            ? tuning.NothingBitesSeconds
-            : WaitFor(_pendingFish) * (_conditions!.Chum is null ? 1 : tuning.ChumWaitFactor) + extra;
+        var roll = roller.Roll(_conditions!, tuning);
+        _pendingFish = roll?.Fish;
+        _timer = roll?.DelaySeconds + extra ?? tuning.NothingBitesSeconds;
     }
 
     private void Clear()
