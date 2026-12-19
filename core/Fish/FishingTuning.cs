@@ -3,6 +3,7 @@ namespace FishingGame.Core.Fish;
 /// <summary>Every feel number for the cast, bite and fight, in one place for tuning.</summary>
 public sealed record FishingTuning
 {
+    public bool BiteClues { get; init; }
     public double MinCastMeters { get; init; } = 4;
     public double MaxCastMeters { get; init; } = 18;
     public double FlightSeconds { get; init; } = 0.8;

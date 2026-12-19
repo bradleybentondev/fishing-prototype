@@ -187,13 +187,27 @@ public sealed class FishingSession(IReadOnlyList<FishDefinition> roster, Fishing
         return 0.4 + 0.5 * species + 0.3 * individual;
     }
 
+    // Overlapping ranges give players a clue without identifying the species.
+    public static string TugFor(FishDefinition fish) => fish.SizeCm.Max switch
+    {
+        <= 40 => "Light", <= 85 => "Strong", _ => "Heavy"
+    };
+
+    private double WaitFor(FishDefinition fish)
+    {
+        double min = tuning.MinWaitSeconds, max = tuning.MaxWaitSeconds;
+        if (!tuning.BiteClues) return Range(min, max);
+        double offset = TugFor(fish) switch { "Light" => 0, "Strong" => .2, _ => .4 };
+        return min + (max - min) * (offset + Range(0, .6));
+    }
+
     private void StartWait(double extra)
     {
         State = FishingState.Waiting;
         _pendingFish = FishOdds.Roll(roster, _conditions!, rng);
         _timer = _pendingFish is null
             ? tuning.NothingBitesSeconds
-            : Range(tuning.MinWaitSeconds, tuning.MaxWaitSeconds) + extra;
+            : WaitFor(_pendingFish) + extra;
     }
 
     private void Clear()
