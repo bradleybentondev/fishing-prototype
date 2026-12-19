@@ -43,6 +43,7 @@ public static partial class MessageCodec
             case NotePlay m: w.U8(m.InstrumentId); w.U8(m.Note); w.U8(m.Velocity); break;
             case PropInteract m: w.U16(m.PropId); w.F32(m.ImpulseX); w.F32(m.ImpulseY); w.F32(m.ImpulseZ); break;
             case ChumThrow m: w.F32(m.Yaw); w.U8((byte)m.Tier); break;
+            case VoteKick m: w.U64(m.Target); break;
             default: throw new ArgumentException($"Unknown message {message.GetType().Name}");
         }
         return w.ToArray();
@@ -170,6 +171,9 @@ public static partial class MessageCodec
                 if (tier > (byte)FishingGame.Core.Fish.Rarity.Rare) { error = "bad chum tier"; return null; }
                 return new ChumThrow(chumYaw, (FishingGame.Core.Fish.Rarity)tier);
             }
+
+            case MessageType.VoteKick:
+                return r.U64(out var voteTarget) && voteTarget != 0 ? new VoteKick(voteTarget) : null;
 
             default:
                 return null;

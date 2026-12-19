@@ -22,6 +22,7 @@ public class MessageCodecTests
         new NotePlay(0, 64, 100),
         new PropInteract(2, 1f, 2f, 3f),
         new ChumThrow(0.5f, FishingGame.Core.Fish.Rarity.Uncommon),
+        new VoteKick(76561197960287930UL),
     ];
 
     [Theory]

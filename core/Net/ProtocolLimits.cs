@@ -11,6 +11,8 @@ public static class ProtocolLimits
     public const int MaxBuildIdBytes = 32;
     public const int MaxChatChars = 200;
     public const int MaxChatBytes = MaxChatChars * 4;
+    public const int MaxKickReasonChars = 100;
+    public const int MaxKickReasonBytes = MaxKickReasonChars * 4;
     public const int MaxIdBytes = 48;
     public const int MaxCosmeticSlots = 8;
 
@@ -45,6 +47,7 @@ public static class ProtocolLimits
         MessageType.NotePlay => (20, 20),
         MessageType.PropInteract => (5, 5),
         MessageType.ChumThrow => (1.0 / 30, 1),
+        MessageType.VoteKick => (0.2, 2), // one per 5 s, burst of 2
         _ => (0, 0),
     };
 }

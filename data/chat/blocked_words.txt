@@ -1,0 +1,17 @@
+# Blocked chat words, one per line, case-insensitive. PLACEHOLDER list: the team will curate it.
+# A word matches whole words and common endings (s, es, ed, er, ers, ing, in, y), never the middle of a longer
+# word, so "class" and "assassin" are safe from "ass". A leading '*' also matches inside longer words
+# ("motherfucker"); use it only for words no innocent word contains.
+# Lines starting with '#' and blank lines are ignored.
+ass
+asshole
+bastard
+bitch
+crap
+cunt
+damn
+*fuck
+piss
+shit
+twat
+wanker

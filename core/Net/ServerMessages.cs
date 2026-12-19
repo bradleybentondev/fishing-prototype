@@ -18,6 +18,7 @@ public enum ServerMessageType : byte
     PlayerCorrection = 10,
     ChatLine = 11,
     BiteSignal = 12,
+    Kicked = 13,
 }
 
 /// <summary>Why the host refused an intent. Shown to the player who asked.</summary>
@@ -31,6 +32,8 @@ public enum RejectCode : byte
     Stale = 5,
     /// <summary>A CastRequest id the host has already seen from this player: a replay or duplicate.</summary>
     Duplicate = 6,
+    /// <summary>The intent is valid on the wire but not permitted: a vote against yourself, the host, or someone not in the lobby.</summary>
+    NotAllowed = 7,
 }
 
 /// <summary>A host result or broadcast. The host decides; clients show it.</summary>
@@ -95,6 +98,13 @@ public sealed record PlayerCorrection(float X, float Y, float Z) : IServerMessag
 { public ServerMessageType Type => ServerMessageType.PlayerCorrection; }
 
 /// <summary>
+/// The host removed this player from the lobby (kick, vote or ban). Sent only to the removed player, just before
+/// the host drops them. Banned says the host will refuse them if they come back.
+/// </summary>
+public sealed record Kicked(string Reason, bool Banned) : IServerMessage
+{ public ServerMessageType Type => ServerMessageType.Kicked; }
+
+/// <summary>
 /// Encodes and decodes host-to-client messages. Clients decode only packets from the current host, and
 /// decoding still never throws: a modded host must not be able to crash its players.
 /// </summary>
@@ -133,6 +143,7 @@ public static partial class ServerCodec
             case ChatLine m: w.U64(m.PlayerId); w.Str(m.Text); break;
             case BiteSignal m: w.U64(m.PlayerId); w.Str(m.Tug); w.F32(m.Seconds); w.U32(m.CastId); break;
             case PlayerCorrection m: w.F32(m.X); w.F32(m.Y); w.F32(m.Z); break;
+            case Kicked m: w.Str(m.Reason); w.U8(m.Banned ? (byte)1 : (byte)0); break;
             default: throw new ArgumentException($"Unknown message {message.GetType().Name}");
         }
         return w.ToArray();
@@ -214,6 +225,9 @@ public static partial class ServerCodec
                     && r.F32(out var seconds) && seconds >= 0 && r.U32(out var biteCast) ? new BiteSignal(angler, tug, seconds, biteCast) : null;
             case ServerMessageType.PlayerCorrection:
                 return r.F32(out var cx) && r.F32(out var cy) && r.F32(out var cz) ? new PlayerCorrection(cx, cy, cz) : null;
+            case ServerMessageType.Kicked:
+                return r.Str(ProtocolLimits.MaxKickReasonBytes, out var why) && r.U8(out var banned) && banned <= 1
+                    ? new Kicked(MessageCodec.SanitizeChat(why), banned == 1) : null;
             default:
                 return null;
         }
