@@ -3,12 +3,19 @@ namespace FishingGame.Core.Fish;
 public enum TugClass { Light, Strong, Heavy }
 public enum HookChoice { Timed = 0, Gentle = 1, Firm = 2 }
 
-/// <summary>Omitted profiles keep the original timed hook and manual fight.</summary>
+/// <summary>How a species bites and fights. Omitted profiles keep the original timed hook and manual fight.</summary>
 public sealed record FishingProfile
 {
     public TugClass? Tug { get; init; }
     public HookChoice Hookset { get; init; } = HookChoice.Timed;
     public bool Tension { get; init; } = true;
+
+    /// <summary>
+    /// With bite clues on, the bite wait is drawn from this range. Author ranges that overlap another fish
+    /// with the same cue in the same water and season, so a clue narrows the guess without naming the species.
+    /// Null uses a band of the tuning window chosen by the tug.
+    /// </summary>
+    public WaitRange? WaitSeconds { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public bool RequiresChoice => Hookset != HookChoice.Timed;
 }
@@ -42,11 +49,10 @@ public sealed record FishDefinition
 
     public required SizeRange SizeCm { get; init; }
 
-    /// <summary>Authored bite clues. Null uses the size-based default; see FishingSession.TugOf.</summary>
-    public BiteProfile? Bite { get; init; }
+    /// <summary>Bite cue, hookset, fight and wait. See docs/fishing-profiles.md.</summary>
+    public FishingProfile Profile { get; init; } = new();
 
     /// <summary>Money paid when sold, spent on cosmetics and gear.</summary>
-    public FishingProfile Profile { get; init; } = new();
     public required int SellValue { get; init; }
 }
 

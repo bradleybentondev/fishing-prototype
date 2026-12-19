@@ -29,8 +29,9 @@
     "min": 12,
     "max": 30
   },
-  "bite": {
+  "profile": {
     "tug": "light",
+    "tension": false,
     "waitSeconds": {
       "min": 2.5,
       "max": 5.5

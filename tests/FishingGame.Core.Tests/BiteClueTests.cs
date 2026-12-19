@@ -1,9 +1,10 @@
 using FishingGame.Core.Fish;
 using FishingGame.Core.Game;
+using FishingGame.Core.Net;
 
 namespace FishingGame.Core.Tests;
 
-/// <summary>C1: authored bite clues on five spring-lake fish, and size-based defaults for the rest.</summary>
+/// <summary>C1: five spring-lake fish with authored profiles covering all four #19 combinations, and defaults for the rest.</summary>
 public class BiteClueTests
 {
     private static readonly IReadOnlyList<FishDefinition> Roster =
@@ -27,35 +28,59 @@ public class BiteClueTests
             var f = Get(id);
             Assert.Contains(Season.Spring, f.Seasons);
             Assert.Contains(WaterType.Lake, f.Waters);
-            Assert.NotNull(f.Bite);
+            Assert.NotNull(f.Profile.Tug);
+            Assert.NotNull(f.Profile.WaitSeconds);
         }
     }
 
+    private static (TugClass, bool Choice, bool Tension) Cue(FishDefinition f) =>
+        (FishingSession.TugOf(f), f.Profile.RequiresChoice, f.Profile.Tension);
+
     [Fact]
-    public void Every_authored_clue_has_a_lookalike_so_no_tug_and_wait_names_a_species()
+    public void The_five_cover_all_four_hookset_and_tension_combinations()
     {
-        foreach (var id in SpringLake)
-        {
-            var f = Get(id);
-            Assert.Contains(SpringLake.Where(o => o != id).Select(Get), o =>
-                o.Bite!.Tug == f.Bite!.Tug && Overlap(o.Bite.WaitSeconds, f.Bite.WaitSeconds));
-        }
+        var combos = SpringLake.Select(Get).Select(f => (f.Profile.RequiresChoice, f.Profile.Tension)).ToHashSet();
+        Assert.Equal(4, combos.Count);
+        Assert.False(Get("walleye").Profile.Tension);             // choice only
+        Assert.True(Get("walleye").Profile.RequiresChoice);
+        Assert.False(Get("northern_pike").Profile.RequiresChoice); // tension only
+        Assert.True(Get("northern_pike").Profile.Tension);
+    }
+
+    [Fact]
+    public void Two_fish_share_the_whole_bite_cue_with_overlapping_waits()
+    {
+        // The bite shows the tug and whether a choice and a fight follow, so a true lookalike shares all three.
+        var pike = Get("northern_pike");
+        var trout = Get("lake_trout");
+        Assert.Equal(Cue(pike), Cue(trout));
+        Assert.True(Overlap(pike.Profile.WaitSeconds!, trout.Profile.WaitSeconds!));
+    }
+
+    [Fact]
+    public void Perch_and_walleye_share_a_light_tug_and_overlapping_waits()
+    {
+        var perch = Get("yellow_perch");
+        var walleye = Get("walleye");
+        Assert.Equal(TugClass.Light, FishingSession.TugOf(perch));
+        Assert.Equal(TugClass.Light, FishingSession.TugOf(walleye));
+        Assert.True(Overlap(perch.Profile.WaitSeconds!, walleye.Profile.WaitSeconds!));
     }
 
     [Fact]
     public void Spring_lake_uses_two_tug_classes_and_keeps_heavy_for_rarer_fish()
     {
         var tugs = SpringLake.Select(id => FishingSession.TugOf(Get(id))).ToHashSet();
-        Assert.Equal(new HashSet<Tug> { Tug.Light, Tug.Strong }, tugs);
-        Assert.Equal(Tug.Heavy, FishingSession.TugOf(Get("muskellunge")));
+        Assert.Equal(new HashSet<TugClass> { TugClass.Light, TugClass.Strong }, tugs);
+        Assert.Equal(TugClass.Heavy, FishingSession.TugOf(Get("muskellunge")));
     }
 
     [Fact]
     public void Authored_tug_ignores_maximum_length()
     {
         // The size rule would call a 70 cm walleye Strong and a 110 cm pike Heavy.
-        Assert.Equal(Tug.Light, FishingSession.TugOf(Get("walleye")));
-        Assert.Equal(Tug.Strong, FishingSession.TugOf(Get("northern_pike")));
+        Assert.Equal(TugClass.Light, FishingSession.TugOf(Get("walleye")));
+        Assert.Equal(TugClass.Strong, FishingSession.TugOf(Get("northern_pike")));
         Assert.Equal("Light", FishingSession.TugFor(Get("walleye")));
     }
 
@@ -74,11 +99,11 @@ public class BiteClueTests
     [Fact]
     public void Fish_without_a_profile_keep_the_size_based_clue()
     {
-        var unauthored = Roster.Where(f => f.Bite is null).ToList();
+        var unauthored = Roster.Where(f => f.Profile.Tug is null).ToList();
         Assert.Equal(Roster.Count - SpringLake.Length, unauthored.Count);
         foreach (var f in unauthored)
         {
-            var expected = f.SizeCm.Max switch { <= 40 => Tug.Light, <= 85 => Tug.Strong, _ => Tug.Heavy };
+            var expected = f.SizeCm.Max switch { <= 40 => TugClass.Light, <= 85 => TugClass.Strong, _ => TugClass.Heavy };
             Assert.Equal(expected, FishingSession.TugOf(f));
         }
         // 2.5 + 6.5 * 0.2 .. 2.5 + 6.5 * 0.8 for a Strong default.
@@ -107,7 +132,7 @@ public class BiteClueTests
                 s.Tick(0.01, false, events);
             }
             Assert.Equal(FishingState.Biting, s.State);
-            Assert.InRange(waited, fish.Bite!.WaitSeconds.Min - 0.05, fish.Bite.WaitSeconds.Max + 0.05);
+            Assert.InRange(waited, fish.Profile.WaitSeconds!.Min - 0.05, fish.Profile.WaitSeconds.Max + 0.05);
         }
     }
 
@@ -115,7 +140,7 @@ public class BiteClueTests
     public void Solo_waits_ignore_authored_profiles_when_bite_clues_are_off()
     {
         var authored = Get("walleye");
-        var plain = authored with { Bite = null };
+        var plain = authored with { Profile = authored.Profile with { WaitSeconds = null } };
         var conditions = new CastConditions(Season.Spring, Tide.High, 12, Weather.Clear, WaterType.Lake, "minnow");
         double BiteTime(FishDefinition f)
         {
@@ -156,37 +181,52 @@ public class BiteClueTests
     public void Changing_a_bite_profile_changes_the_content_hash()
     {
         var changed = Roster.Select(f => f.Id == "walleye"
-            ? f with { Bite = f.Bite! with { Tug = Tug.Strong } } : f).ToList();
-        var removed = Roster.Select(f => f.Id == "walleye" ? f with { Bite = null } : f).ToList();
+            ? f with { Profile = f.Profile with { WaitSeconds = new WaitRange(4, 9) } } : f).ToList();
+        var removed = Roster.Select(f => f.Id == "walleye" ? f with { Profile = f.Profile with { WaitSeconds = null } } : f).ToList();
         Assert.NotEqual(ContentHash.Of(Roster), ContentHash.Of(changed));
         Assert.NotEqual(ContentHash.Of(Roster), ContentHash.Of(removed));
     }
 
-    private static string Json(string bite) => $$"""
+    private static string Json(string profile) => $$"""
         { "formatVersion": 1, "id": "test_fish", "name": "Test", "baseWeight": 10,
           "seasons": ["spring"], "waters": ["lake"],
           "mainFactors": [{ "kind": "bait", "is": "worm", "multiplier": 2 }],
-          "sizeCm": { "min": 10, "max": 20 }, "sellValue": 1, "bite": {{bite}} }
+          "sizeCm": { "min": 10, "max": 20 }, "sellValue": 1, "profile": {{profile}} }
         """;
 
     [Fact]
-    public void Loader_reads_a_bite_profile()
+    public void Loader_reads_a_profile_wait()
     {
         var r = FishLoader.Load(Json("""{ "tug": "heavy", "waitSeconds": { "min": 3, "max": 6 } }"""), "t.json");
         Assert.True(r.Ok, string.Join("\n", r.Errors));
-        Assert.Equal(new BiteProfile(Tug.Heavy, new WaitRange(3, 6)), r.Fish!.Bite);
+        Assert.Equal(TugClass.Heavy, r.Fish!.Profile.Tug);
+        Assert.Equal(new WaitRange(3, 6), r.Fish.Profile.WaitSeconds);
     }
 
     [Theory]
     [InlineData("""{ "tug": "ferocious", "waitSeconds": { "min": 3, "max": 6 } }""")]
-    [InlineData("""{ "tug": "light" }""")]
+    [InlineData("""{ "tug": "light", "waitSeconds": { "min": 3 } }""")]
     [InlineData("""{ "tug": "light", "waitSeconds": { "min": 0, "max": 6 } }""")]
     [InlineData("""{ "tug": "light", "waitSeconds": { "min": 6, "max": 3 } }""")]
     [InlineData("""{ "tug": "light", "waitSeconds": { "min": 3, "max": 3.5 } }""")]
     [InlineData("""{ "tug": "light", "waitSeconds": { "min": 3, "max": 90 } }""")]
     [InlineData("""{ "tug": "light", "waitSeconds": { "min": 3, "max": 6 }, "extra": 1 }""")]
-    public void Loader_rejects_bad_bite_profiles(string bite)
+    public void Loader_rejects_bad_profile_waits(string profile)
     {
-        Assert.False(FishLoader.Load(Json(bite), "t.json").Ok);
+        Assert.False(FishLoader.Load(Json(profile), "t.json").Ok);
+    }
+}
+
+public class BotHooksetTests
+{
+    private static BiteSignal Bite(string tug, bool choice) => new(2, tug, 4, 1, choice);
+
+    [Fact]
+    public void Bots_answer_choice_bites_from_the_public_tug_rule()
+    {
+        Assert.Equal(HookChoice.Timed, BotPlayer.ChoiceFor(null));
+        Assert.Equal(HookChoice.Timed, BotPlayer.ChoiceFor(Bite("Strong", false)));
+        Assert.Equal(HookChoice.Gentle, BotPlayer.ChoiceFor(Bite("Light", true)));
+        Assert.Equal(HookChoice.Firm, BotPlayer.ChoiceFor(Bite("Strong", true)));
     }
 }

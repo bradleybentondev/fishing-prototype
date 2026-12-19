@@ -312,7 +312,7 @@ public partial class FishingSlice : Node3D
         }
         else if (line.State is FishingState.Waiting or FishingState.Biting && fishPressed)
         {
-            _client.Hook(HookInput.Read(_client.CurrentBite));
+            _client.Hook(_autoplay ? BotPlayer.ChoiceFor(_client.CurrentBite) : HookInput.Read(_client.CurrentBite));
             _needRelease = false;
         }
 
