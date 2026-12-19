@@ -265,7 +265,7 @@ public class GameHostTests
         var watcher = lobby.Join(10);
         var spammerNet = lobby.Hub.Connect(66);
         lobby.Host.AddMember(66);
-        spammerNet.Send(Lobby.HostId, MessageCodec.Encode(new Hello(ProtocolLimits.ProtocolVersion, "dev", lobby.Host.Hash)), Delivery.Reliable);
+        spammerNet.Send(Lobby.HostId, MessageCodec.Encode(new Hello(ProtocolLimits.ProtocolVersion, "dev", lobby.Host.Hash, 5)), Delivery.Reliable);
         lobby.Run(0.1);
         Assert.Contains(66ul, lobby.Host.Players);
 
@@ -289,7 +289,7 @@ public class GameHostTests
         int corrections = 0;
         victim.Corrected += (_, _, _) => corrections++;
         liar.Send(10, ServerCodec.Encode(new PlayerCorrection(-50, 0, 50)), Delivery.Reliable);
-        liar.Send(10, ServerCodec.Encode(new FishingNews(10, FishingEventKind.Caught, "muskellunge", 140)), Delivery.Reliable);
+        liar.Send(10, ServerCodec.Encode(new FishingNews(10, FishingEventKind.Caught, "muskellunge", 140, 1)), Delivery.Reliable);
         var own = new List<FishingEvent>();
         victim.OwnNews += own.Add;
         lobby.Run(0.1);
