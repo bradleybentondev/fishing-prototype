@@ -221,7 +221,7 @@ public partial class Lake : Node3D
         var now = DateTime.UtcNow;
         c.Others.TryGetValue(session.Peer, out var other);
         status.Text = (Seat == 0 ? "Host" : "Guest") +
-            $" · {world.SeasonAt(now)}   {WorldState.FormatTime(world.TimeOfDayHours)}   {world.Weather}   {world.MoonAt(now)}" +
+            $" · {world.SeasonAt(now)}{(world.SeasonOverride is null ? "" : " (debug)")}   {WorldState.FormatTime(world.TimeOfDayHours)}   {world.Weather}   {world.MoonAt(now)}" +
             (other == null ? " · Waiting for friend" : "");
         DrawRod(Seat, session.X - LakeBank.Center, c.Line);
         DrawRod(1 - Seat, (other?.X ?? LakeBank.Center) - LakeBank.Center, other?.Line);
@@ -256,6 +256,9 @@ public partial class Lake : Node3D
         bool held = Input.IsKeyPressed(Key.Space);
         bool press = held && !previous;
         previous = held;
+        bool seasonKey = Input.IsKeyPressed(Key.F3);
+        if (seasonKey && !previousSeasonKey && !typing) lake.CycleSeason();
+        previousSeasonKey = seasonKey;
         if (typing) { charging = false; if (Input.IsKeyPressed(Key.Escape)) { chat.ReleaseFocus(); code.ReleaseFocus(); } }
         else
         {
@@ -286,14 +289,14 @@ public partial class Lake : Node3D
         prompt.Text = me.State switch
         {
             FishingState.Idle when charging => $"Release Space to cast  {charge:P0}  ·  {Target(lake.X, charge)}",
-            FishingState.Idle => $"A/D walk   1/2 bait ({Baits.All[bait]})   Hold Space to cast",
+            FishingState.Idle => $"A/D walk   1/2 bait ({Baits.All[bait]})   Hold Space to cast" + (lake.Hosting ? "   F3 season" : ""),
             FishingState.Waiting => $"Waiting {clock - landedAt:0.0}s  ·  Esc to reel in",
             FishingState.Biting => $"{clue?.Tug} tug after {clue?.Seconds:0.0}s  ·  Press Space!",
             FishingState.Reeling => $"{(me.Thrashing || me.WindingUp ? "Release!" : "Hold Space")}   Tension {me.Tension:P0}   Landed {me.Progress:P0}",
             _ => "Casting…"
         };
     }
-    private bool cancelSent;
+    private bool cancelSent, previousSeasonKey;
 
     private static string Target(float x, double power)
     {
