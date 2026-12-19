@@ -1,6 +1,6 @@
 namespace FishingGame.Core.Fish;
 
-public enum FishingState { Idle, Casting, Waiting, Biting, Reeling }
+public enum FishingState { Idle, Casting, Waiting, Biting, Reeling, AutoReeling }
 
 public enum FishingEventKind { Cast, Landed, Bite, TooEarly, Hooked, Missed, NothingBiting, Caught, LineSnapped, GotAway, Cancelled }
 
@@ -15,6 +15,7 @@ public sealed record FishingEvent(FishingEventKind Kind, FishDefinition? Fish = 
 /// </summary>
 public sealed class FishingSession(IReadOnlyList<FishDefinition> roster, FishingTuning tuning, Random rng)
 {
+    public const double AutoReelSeconds = 0.65;
     private double _timer;
     private double _phaseTimer;
     private CastConditions? _conditions;
@@ -59,20 +60,32 @@ public sealed class FishingSession(IReadOnlyList<FishDefinition> roster, Fishing
     }
 
     /// <summary>The fishing button was pressed. Hooks during a bite; spooks the fish during the wait.</summary>
-    public void PressHook(List<FishingEvent> events)
+    public void PressHook(List<FishingEvent> events, HookChoice choice = HookChoice.Timed)
     {
         switch (State)
         {
             case FishingState.Biting:
+                if (_pendingFish!.Profile.Hookset != choice)
+                {
+                    Clear();
+                    events.Add(new(FishingEventKind.Missed));
+                    break;
+                }
                 HookedFish = _pendingFish;
                 HookedSizeCm = FishOdds.RollSizeCm(HookedFish!, rng);
+                events.Add(new(FishingEventKind.Hooked, HookedFish, HookedSizeCm));
+                if (!HookedFish.Profile.Tension)
+                {
+                    State = FishingState.AutoReeling;
+                    _timer = AutoReelSeconds;
+                    break;
+                }
                 FishStrength = StrengthOf(HookedFish!, HookedSizeCm);
                 Tension = 0;
                 Progress = tuning.StartProgress;
                 FishThrashing = true;
                 _phaseTimer = Range(tuning.MinThrashSeconds, tuning.MaxThrashSeconds);
                 State = FishingState.Reeling;
-                events.Add(new(FishingEventKind.Hooked, HookedFish, HookedSizeCm));
                 break;
             case FishingState.Waiting:
                 StartWait(extra: tuning.SpookExtraSeconds);
@@ -127,6 +140,15 @@ public sealed class FishingSession(IReadOnlyList<FishDefinition> roster, Fishing
                 }
                 break;
 
+            case FishingState.AutoReeling:
+                _timer -= dt;
+                Progress = Math.Clamp(1 - _timer / AutoReelSeconds, 0, 1);
+                if (_timer <= 0)
+                {
+                    events.Add(new(FishingEventKind.Caught, HookedFish, HookedSizeCm));
+                    Clear();
+                }
+                break;
             case FishingState.Reeling:
                 Fight(dt, reeling, events);
                 break;
@@ -188,7 +210,7 @@ public sealed class FishingSession(IReadOnlyList<FishDefinition> roster, Fishing
     }
 
     // Overlapping ranges give players a clue without identifying the species.
-    public static string TugFor(FishDefinition fish) => fish.SizeCm.Max switch
+    public static string TugFor(FishDefinition fish) => fish.Profile.Tug?.ToString() ?? fish.SizeCm.Max switch
     {
         <= 40 => "Light", <= 85 => "Strong", _ => "Heavy"
     };
@@ -220,6 +242,7 @@ public sealed class FishingSession(IReadOnlyList<FishDefinition> roster, Fishing
         Progress = 0;
         FishThrashing = false;
         FishWindingUp = false;
+        FishStrength = 0;
         _timer = 0;
     }
 

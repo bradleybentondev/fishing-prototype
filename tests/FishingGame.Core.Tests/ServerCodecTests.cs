@@ -8,6 +8,8 @@ public class ServerCodecTests
     public static TheoryData<IServerMessage> AllMessages() => new()
     {
         new Welcome(1),
+        new BiteSignal(5, "Heavy", 3, true, false),
+        new LineUpdate(5, FishingState.AutoReeling, 1, -12, 0, .4f, false, false),
         new ChatLine(7, "Hello lake"),
         new BiteSignal(7, "Strong", 4.5f),
         new Rejected("Your fish data differs from the host's"),

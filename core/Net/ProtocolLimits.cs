@@ -3,7 +3,7 @@ namespace FishingGame.Core.Net;
 /// <summary>Every number the host enforces lives here, so they can be tuned in one place.</summary>
 public static class ProtocolLimits
 {
-    public const ushort ProtocolVersion = 1;
+    public const ushort ProtocolVersion = 2;
 
     /// <summary>Hard cap on any client message, journal chunks included.</summary>
     public const int MaxMessageBytes = 1024;

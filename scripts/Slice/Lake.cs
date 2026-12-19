@@ -276,7 +276,7 @@ public partial class Lake : Node3D
                     if (charging) charge = Math.Min(1, charge + dt / 1.2);
                     if (charging && !held) { client.Cast(0, charge, Baits.All[bait]); charging = false; }
                 }
-                else if (press && me.State == FishingState.Biting) client.Hook();
+                else if (press && me.State == FishingState.Biting) client.Hook(HookInput.Read(client.CurrentBite));
             }
         }
         client.SetReeling(!typing && held && me.State == FishingState.Reeling);
@@ -288,7 +288,8 @@ public partial class Lake : Node3D
             FishingState.Idle when charging => $"Release Space to cast  {charge:P0}  ·  {Target(lake.X, charge)}",
             FishingState.Idle => $"A/D walk   1/2 bait ({Baits.All[bait]})   Hold Space to cast",
             FishingState.Waiting => $"Waiting {clock - landedAt:0.0}s  ·  Esc to reel in",
-            FishingState.Biting => $"{clue?.Tug} tug after {clue?.Seconds:0.0}s  ·  Press Space!",
+            FishingState.Biting => $"{HookInput.Prompt(clue)}  ·  {clue?.Seconds:0.0}s",
+            FishingState.AutoReeling => "Hooked! Reeling in...",
             FishingState.Reeling => $"{(me.Thrashing || me.WindingUp ? "Release!" : "Hold Space")}   Tension {me.Tension:P0}   Landed {me.Progress:P0}",
             _ => "Casting…"
         };
@@ -311,7 +312,7 @@ public partial class Lake : Node3D
         bodies[index].Position = new Vector3(x, 0, 0);
         names[index].Text = $"{players[index]} · {catches[index]}";
         if (!floats[index].Visible) return;
-        float z = (float)((a.LandZ - LakeBank.Z) * (a.State == FishingState.Reeling ? 1 - a.Progress : 1));
+        float z = (float)((a.LandZ - LakeBank.Z) * (a.State is FishingState.Reeling or FishingState.AutoReeling ? 1 - a.Progress : 1));
         floats[index].Position = new(a.LandX - LakeBank.Center, a.State == FishingState.Biting ? .45f : .12f, z);
         line.SurfaceBegin(Godot.Mesh.PrimitiveType.Lines);
         line.SurfaceAddVertex(new(x + .28f, 1.9f, -1));

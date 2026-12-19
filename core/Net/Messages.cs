@@ -1,3 +1,5 @@
+using FishingGame.Core.Fish;
+
 namespace FishingGame.Core.Net;
 
 /// <summary>Wire ids of client-to-host messages. Never renumber: add new ones at the end.</summary>
@@ -45,7 +47,7 @@ public sealed record CosmeticLoadout(IReadOnlyList<ushort> CosmeticIds) : IClien
 public sealed record CastRequest(float Yaw, float Power, string BaitId) : IClientMessage
 { public MessageType Type => MessageType.CastRequest; }
 
-public sealed record HookSet : IClientMessage
+public sealed record HookSet(HookChoice Choice = HookChoice.Timed) : IClientMessage
 { public MessageType Type => MessageType.HookSet; }
 
 /// <summary>Strength is clamped to 0 to 1 on decode.</summary>

@@ -86,7 +86,8 @@ public sealed class GameClient
         Send(new CastRequest(yaw, (float)Math.Clamp(power, 0, 1), baitId), Delivery.Reliable);
     }
 
-    public void Hook() => Send(new HookSet(), Delivery.Reliable);
+    public BiteSignal? CurrentBite { get; private set; }
+    public void Hook(HookChoice choice = HookChoice.Timed) => Send(new HookSet(choice), Delivery.Reliable);
     public void Cancel() => Send(new CancelCast(), Delivery.Reliable);
     public void ThrowChum(float yaw, Rarity tier)
     {
@@ -148,7 +149,10 @@ public sealed class GameClient
         switch (message)
         {
             case ChatLine m: ChatReceived?.Invoke(m); break;
-            case BiteSignal m: BiteReceived?.Invoke(m); break;
+            case BiteSignal m:
+                if (m.PlayerId == Id) CurrentBite = m;
+                BiteReceived?.Invoke(m);
+                break;
             case Welcome: Welcomed = true; break;
             case Rejected m: RejectedReason = m.Reason; break;
             case WorldSync m:
@@ -173,7 +177,11 @@ public sealed class GameClient
                 break;
             case FishingNews m:
                 var e = new FishingEvent(m.Kind, m.FishId.Length > 0 ? _fish.GetValueOrDefault(m.FishId) : null, m.SizeCm);
-                if (m.PlayerId == Id) OwnNews?.Invoke(e);
+                if (m.PlayerId == Id)
+                {
+                    if (m.Kind == FishingEventKind.Cast) CurrentBite = null;
+                    OwnNews?.Invoke(e);
+                }
                 else OtherNews?.Invoke(m.PlayerId, e);
                 break;
             case ActionRejected m: Refused?.Invoke(m); break;

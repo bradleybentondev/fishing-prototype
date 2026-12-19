@@ -15,6 +15,7 @@ public static class ContentHash
         var sb = new StringBuilder();
         foreach (var f in roster.OrderBy(f => f.Id, StringComparer.Ordinal))
         {
+            sb.Append(f.Profile.Tug).Append('|').Append(f.Profile.Hookset).Append('|').Append(f.Profile.Tension).Append('|');
             sb.Append(f.Id).Append('|').Append(f.Rarity).Append('|').Append(N(f.BaseWeight)).Append('|')
               .AppendJoin(',', f.Seasons).Append('|').AppendJoin(',', f.Waters).Append('|')
               .AppendJoin(',', f.TimeWindows.Select(w => $"{N(w.From)}-{N(w.To)}")).Append('|');

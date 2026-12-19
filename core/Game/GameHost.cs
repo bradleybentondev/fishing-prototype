@@ -169,9 +169,9 @@ public sealed class GameHost
             case ChatMessage m: Broadcast(new ChatLine(p.Id, m.Text), Delivery.Reliable); break;
             case MoveState m: Move(p, m); break;
             case CastRequest m: Cast(p, m); break;
-            case HookSet:
+            case HookSet hook:
                 _events.Clear();
-                p.Session.PressHook(_events);
+                p.Session.PressHook(_events, hook.Choice);
                 Announce(p, _events);
                 SendLine(p, force: false);
                 break;
@@ -290,8 +290,13 @@ public sealed class GameHost
         foreach (var e in events)
         {
             if (e.Kind is FishingEventKind.Landed or FishingEventKind.TooEarly) p.WaitSeconds = 0;
-            if (e.Kind == FishingEventKind.Bite && _tuning.BiteClues && e.Fish != null)
-                Broadcast(new BiteSignal(p.Id, FishingSession.TugFor(e.Fish), (float)p.WaitSeconds), Delivery.Reliable);
+            if (e.Kind == FishingEventKind.Bite && e.Fish is { } target)
+            {
+                var profile = target.Profile;
+                if (_tuning.BiteClues || profile.RequiresChoice || !profile.Tension || profile.Tug != null)
+                    Broadcast(new BiteSignal(p.Id, FishingSession.TugFor(target), (float)p.WaitSeconds,
+                        profile.RequiresChoice, profile.Tension), Delivery.Reliable);
+            }
             string fish = e.Kind == FishingEventKind.Bite || (_tuning.BiteClues && e.Kind != FishingEventKind.Caught)
                 ? "" : e.Fish?.Id ?? "";
             Broadcast(new FishingNews(p.Id, e.Kind, fish, (float)e.SizeCm), Delivery.Reliable);
