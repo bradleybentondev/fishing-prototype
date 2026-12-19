@@ -19,6 +19,7 @@ public enum ServerMessageType : byte
     ChatLine = 11,
     BiteSignal = 12,
     Kicked = 13,
+    PlayerJoined = 14,
 }
 
 /// <summary>Why the host refused an intent. Shown to the player who asked.</summary>
@@ -56,9 +57,10 @@ public sealed record Rejected(string Reason) : IServerMessage
 
 /// <summary>
 /// The lobby's clock and weather. Sent on join, when the weather changes and every few seconds.
-/// Overrides are the host's debug settings; null uses the real calendar.
+/// Overrides are the host's debug settings; null uses the real calendar. AfterRainEndsAtHour is the TotalHours at
+/// which the after-rain window ends (infinity while it rains, 0 for none), so every copy of the world ends it together.
 /// </summary>
-public sealed record WorldSync(double TotalHours, float TimeOfDay, Weather Weather, bool AfterRain,
+public sealed record WorldSync(double TotalHours, float TimeOfDay, Weather Weather, double AfterRainEndsAtHour,
     Season? SeasonOverride, Tide? TideOverride, MoonPhase? MoonOverride) : IServerMessage
 { public ServerMessageType Type => ServerMessageType.WorldSync; }
 
@@ -72,6 +74,13 @@ public sealed record PlayerMoved(ulong PlayerId, float X, float Y, float Z, floa
 
 public sealed record PlayerLeft(ulong PlayerId) : IServerMessage
 { public ServerMessageType Type => ServerMessageType.PlayerLeft; }
+
+/// <summary>
+/// A player joined (or came back). Sent reliably before their first PlayerMoved. After PlayerLeft a client ignores
+/// that player's moves and line updates until this arrives, so a late packet cannot bring them back.
+/// </summary>
+public sealed record PlayerJoined(ulong PlayerId) : IServerMessage
+{ public ServerMessageType Type => ServerMessageType.PlayerJoined; }
 
 /// <summary>
 /// One player's line: where the bobber is and how the fight is going. CastId names the cast it belongs to.
@@ -124,7 +133,7 @@ public static partial class ServerCodec
             case Welcome m: w.U16(m.ProtocolVersion); w.U32(m.SessionId); w.U32(m.ClientNonce); w.U8(m.Seat); break;
             case Rejected m: w.Str(m.Reason); break;
             case WorldSync m:
-                w.U64(BitConverter.DoubleToUInt64Bits(m.TotalHours)); w.F32(m.TimeOfDay); w.U8((byte)m.Weather); w.U8(m.AfterRain ? (byte)1 : (byte)0);
+                w.U64(BitConverter.DoubleToUInt64Bits(m.TotalHours)); w.F32(m.TimeOfDay); w.U8((byte)m.Weather); w.U64(BitConverter.DoubleToUInt64Bits(m.AfterRainEndsAtHour));
                 w.U8(Opt(m.SeasonOverride)); w.U8(Opt(m.TideOverride)); w.U8(Opt(m.MoonOverride));
                 break;
             case SpotEventStarted m:
@@ -133,6 +142,7 @@ public static partial class ServerCodec
                 break;
             case PlayerMoved m: w.U64(m.PlayerId); w.F32(m.X); w.F32(m.Y); w.F32(m.Z); w.F32(m.Yaw); w.U16(m.AnimationId); break;
             case PlayerLeft m: w.U64(m.PlayerId); break;
+            case PlayerJoined m: w.U64(m.PlayerId); break;
             case LineUpdate m:
                 w.U64(m.PlayerId); w.U8((byte)m.State); w.F32(m.LandX); w.F32(m.LandZ); w.F32(m.Tension); w.F32(m.Progress);
                 w.U8((byte)((m.Thrashing ? 1 : 0) | (m.WindingUp ? 2 : 0)));
@@ -177,12 +187,12 @@ public static partial class ServerCodec
                 return r.Str(ProtocolLimits.MaxChatBytes, out var reason) ? new Rejected(MessageCodec.SanitizeChat(reason)) : null;
             case ServerMessageType.WorldSync:
             {
-                if (!r.U64(out var totalBits) || !r.F32(out var tod) || !r.U8(out var weather) || !r.U8(out var afterRain)
+                if (!r.U64(out var totalBits) || !r.F32(out var tod) || !r.U8(out var weather) || !r.U64(out var rainBits)
                     || !r.U8(out var season) || !r.U8(out var tide) || !r.U8(out var moon)) return null;
-                double total = BitConverter.UInt64BitsToDouble(totalBits);
-                if (!double.IsFinite(total) || total < 0 || tod is < 0 or >= 24 || afterRain > 1) return null;
+                double total = BitConverter.UInt64BitsToDouble(totalBits), rainEnds = BitConverter.UInt64BitsToDouble(rainBits);
+                if (!double.IsFinite(total) || total < 0 || tod is < 0 or >= 24 || double.IsNaN(rainEnds) || rainEnds < 0) return null;
                 if (!Is<Weather>(weather) || !OptOk<Season>(season) || !OptOk<Tide>(tide) || !OptOk<MoonPhase>(moon)) return null;
-                return new WorldSync(total, tod, (Weather)weather, afterRain == 1, Get<Season>(season), Get<Tide>(tide), Get<MoonPhase>(moon));
+                return new WorldSync(total, tod, (Weather)weather, rainEnds, Get<Season>(season), Get<Tide>(tide), Get<MoonPhase>(moon));
             }
             case ServerMessageType.SpotEventStarted:
             {
@@ -197,6 +207,8 @@ public static partial class ServerCodec
                     ? new PlayerMoved(id, px, py, pz, yaw, anim) : null;
             case ServerMessageType.PlayerLeft:
                 return r.U64(out var left) ? new PlayerLeft(left) : null;
+            case ServerMessageType.PlayerJoined:
+                return r.U64(out var joined) ? new PlayerJoined(joined) : null;
             case ServerMessageType.LineUpdate:
             {
                 if (!r.U64(out var pid) || !r.U8(out var state) || !r.F32(out var lx) || !r.F32(out var lz)

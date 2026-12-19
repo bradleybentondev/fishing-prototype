@@ -411,9 +411,30 @@ public class SessionIdentityTests
         host.Deliver();
         Assert.False(host.Client.Others.ContainsKey(20) && host.Client.Others[20].Line.State == FishingState.Reeling);
 
-        // When they come back the host's counter has kept rising, so their new line shows.
+        // When they come back the host says so first, and its counter has kept rising, so their new line shows.
+        host.Send(new PlayerJoined(20));
         host.Line(FishingState.Casting, cast: 1, seq: 11, player: 20);
         host.Deliver();
+        Assert.Equal(FishingState.Casting, host.Client.Others[20].Line.State);
+    }
+
+    [Fact]
+    public void A_newer_late_update_after_PlayerLeft_does_not_recreate_the_player()
+    {
+        var host = new FakeHost();
+        host.Line(FishingState.Waiting, cast: 1, seq: 10, player: 20);
+        host.Send(new PlayerLeft(20));
+        host.Line(FishingState.Reeling, cast: 1, seq: 11, player: 20); // newer, but delayed past PlayerLeft
+        host.Send(new PlayerMoved(20, 1, 0, 1, 0, 0)); // a late unreliable move must not bring them back either
+        host.Deliver();
+        Assert.False(host.Client.Others.ContainsKey(20));
+        Assert.DoesNotContain(20ul, host.Client.PlayerIds);
+
+        // A fresh roster entry from the host lets their updates through again.
+        host.Send(new PlayerJoined(20));
+        host.Line(FishingState.Casting, cast: 2, seq: 12, player: 20);
+        host.Deliver();
+        Assert.Contains(20ul, host.Client.PlayerIds);
         Assert.Equal(FishingState.Casting, host.Client.Others[20].Line.State);
     }
 

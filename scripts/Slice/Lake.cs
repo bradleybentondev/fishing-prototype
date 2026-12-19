@@ -45,7 +45,6 @@ public partial class Lake : Node3D
     }
 
     /// <summary>What the world shows in place of a blocked player's Steam name.</summary>
-    private const string BlockedName = "Blocked player";
     private const string HostRemovedReason = "Removed by host";
     private static readonly Color HiddenTint = new(1, 1, 1, .45f);
 
@@ -69,7 +68,7 @@ public partial class Lake : Node3D
     private Action? pendingConfirm;
     private IReadOnlyList<FishDefinition> roster = [];
     private readonly Dictionary<ulong, BiteSignal> signals = [];
-    private readonly Dictionary<ulong, int> catches = [];
+    private readonly CatchTally catches = new();
     private readonly Dictionary<ulong, string> names = [];
     private readonly Dictionary<ulong, PlayerView> views = [];
     private readonly Dictionary<ulong, PlayerRow> rows = [];
@@ -138,13 +137,14 @@ public partial class Lake : Node3D
             session.HandOff(newOwner, bans, room.Members);
             // HandOff already loaded the bans; the new owner only has to keep the metadata in step from now on.
             if (session.Hosting) StartModeration(steam, room, room.LobbyId, session, loadBans: false);
-            status.Text = session.Hosting ? "The host left · you are hosting now" : "The host left · reconnecting to " + NameFor(newOwner);
+            status.Text = session.Hosting ? "The host left · you are hosting now" : "The host left · reconnecting to " + Shown(newOwner);
         };
         // A banned Steam ID that Steam lets back in is still given a Hello slot: the host answers it with Kicked(banned)
         // and removes it, so the player learns why. It never gets a seat, so it is never in Others and never drawn.
         room.MemberJoined += id => { names[id] = Resolve(id); session?.AddMember(id); };
         room.MemberLeft += (id, _) =>
         {
+            catches.Left(id); // left the Steam lobby: their count goes, whoever is hosting
             if (session?.Hosting != true) return;
             session.RemoveMember(id);
             net?.ClosePeer(id);
@@ -344,16 +344,29 @@ public partial class Lake : Node3D
             else Message(client.Id, $"Request refused · {m.Code}");
         };
         client.PlayerLeft += Forget;
+        catches.Watch(client);
     }
 
     /// <summary>A player left: free their body, row and counters.</summary>
     private void Forget(ulong id)
     {
-        catches.Remove(id);
-        signals.Remove(id);
+        catches.Left(id);
         names.Remove(id);
+        DropView(id);
+    }
+
+    /// <summary>
+    /// A player is missing from the roster, which can be for a moment (a host handoff rebuilds it as players greet the
+    /// new host): free the body and row but keep their catch count until they really leave.
+    /// </summary>
+    private void DropView(ulong id)
+    {
+        signals.Remove(id);
         RemoveView(id);
     }
+
+    /// <summary>The name shown for a player in the roster, on the bank and in dialogs: a placeholder if blocked.</summary>
+    private string Shown(ulong id) => id == LocalId ? NameFor(id) : social.DisplayName(id, NameFor(id));
 
     /// <summary>The owner keeps the ban list in lobby metadata, so it survives a host handoff and a restart.</summary>
     private void StartModeration(SteamLobbyPlatform steam, LobbyLifecycle room, ulong lobbyId, LakeSession lake,
@@ -381,7 +394,6 @@ public partial class Lake : Node3D
         if (id == LocalId && e.Kind is (FishingEventKind.Landed or FishingEventKind.TooEarly)) landedAt = clock;
         if (e.Kind == FishingEventKind.Caught && e.Fish != null)
         {
-            catches[id] = catches.GetValueOrDefault(id) + 1;
             var clue = signals.TryGetValue(id, out var s) ? $" · {s.Tug} tug after {s.Seconds:0.0}s" : "";
             Message(id, $"caught {e.Fish.Name} · {e.SizeCm:0.0} cm{clue}");
         }
@@ -469,7 +481,7 @@ public partial class Lake : Node3D
         {
             SmokeInput(c);
             SmokeInput(smokeGuest.Client);
-            if (catches.GetValueOrDefault(c.Id) > 0 && catches.GetValueOrDefault(smokeGuest.Client.Id) > 0
+            if (catches[c.Id] > 0 && catches[smokeGuest.Client.Id] > 0
                 && c.Others.ContainsKey(smokeGuest.Client.Id) && signals.ContainsKey(c.Id) && signals.ContainsKey(smokeGuest.Client.Id)
                 && c.Seat == 0 && smokeGuest.Client.Seat == 1)
             {
@@ -564,7 +576,7 @@ public partial class Lake : Node3D
         foreach (var (id, other) in c.Others) Present(id, bank.SeatAt(other.X), other.X, other.Line);
         scratch.Clear();
         foreach (var id in views.Keys) if (id != c.Id && !c.Others.ContainsKey(id)) scratch.Add(id);
-        foreach (var id in scratch) Forget(id);
+        foreach (var id in scratch) DropView(id);
         if (rowsDirty) SortRows();
     }
 
@@ -572,11 +584,10 @@ public partial class Lake : Node3D
     {
         if (!views.TryGetValue(id, out var view)) view = AddView(id);
         if (seat >= 0 && seat != view.Seat) SetSeat(id, view, seat);
-        int count = catches.GetValueOrDefault(id);
-        var name = NameFor(id);
+        int count = catches[id];
+        var name = Shown(id);
         bool hidden = id != LocalId && social.IsHidden(id);
-        bool blocked = id != LocalId && social.IsBlocked(id);
-        DrawRod(view, x - LakeBank.Center, line, blocked ? BlockedName : name, count, hidden);
+        DrawRod(view, x - LakeBank.Center, line, name, count, hidden);
         UpdateRow(id, name, count);
     }
 
@@ -719,11 +730,11 @@ public partial class Lake : Node3D
         vote.Pressed += () =>
         {
             session?.Client.VoteKick(id);
-            Notice($"You voted to remove {NameFor(id)}");
+            Notice($"You voted to remove {Shown(id)}");
         };
-        kick.Pressed += () => Ask("Kick player", $"Remove {NameFor(id)} from this lake? They can rejoin.", "Kick",
+        kick.Pressed += () => Ask("Kick player", $"Remove {Shown(id)} from this lake? They can rejoin.", "Kick",
             () => RemovePlayer(id, ban: false));
-        ban.Pressed += () => Ask("Ban player", $"Ban {NameFor(id)}? They can't rejoin this lake.", "Ban",
+        ban.Pressed += () => Ask("Ban player", $"Ban {Shown(id)}? They can't rejoin this lake.", "Ban",
             () => RemovePlayer(id, ban: true));
     }
 
@@ -740,7 +751,7 @@ public partial class Lake : Node3D
 
     private void RemovePlayer(ulong id, bool ban)
     {
-        var name = NameFor(id);
+        var name = Shown(id);
         if (session?.Kick(id, HostRemovedReason, ban) == true) Notice($"{(ban ? "Banned" : "Removed")} {name}");
     }
 
@@ -748,7 +759,8 @@ public partial class Lake : Node3D
     {
         if (!rows.TryGetValue(id, out var row)) return;
         bool muted = id != LocalId && social.IsMuted(id), blocked = id != LocalId && social.IsBlocked(id);
-        var text = name + (id == LocalId ? " (you)" : blocked ? " (blocked)" : muted ? " (muted)" : "");
+        // A blocked player's name is already the placeholder; Unblock on the row brings the real one back.
+        var text = name + (id == LocalId ? " (you)" : blocked ? "" : muted ? " (muted)" : "");
         if (text != row.Text)
         {
             row.Text = text;

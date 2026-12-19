@@ -17,7 +17,7 @@ public sealed record HostSnapshot(
     double TotalHours,
     double TimeOfDayHours,
     Weather Weather,
-    bool AfterRain,
+    double AfterRainEndsAtHour,
     Season? SeasonOverride,
     Tide? TideOverride,
     MoonPhase? MoonOverride,

@@ -58,10 +58,11 @@ and decode them without ever throwing, so a modded host can't crash its players.
 |---|---|---|---|
 | `Welcome` | protocol version, session id, client nonce, seat (u8, 0 to 11, last byte) | When `Hello` matches; again, unchanged, for a repeated `Hello` with the same nonce | Reliable |
 | `Rejected` | reason text | When `Hello` doesn't match (protocol, build or fish data) or every seat is taken (`Lake is full`); the host then removes the member | Reliable |
-| `WorldSync` | total hours, time of day, weather, after-rain flag, season/tide/moon debug overrides | On join, when the weather changes, after a debug change, and every 5 s | Reliable |
+| `WorldSync` | total hours, time of day, weather, after-rain end (the total hour the window ends: infinity while it rains, 0 for none), season/tide/moon debug overrides | On join, when the weather changes, after a debug change, and every 5 s | Reliable |
 | `SpotEventStarted` | kind, chum tier, water, x, z, radius, end hour, thrower id | When birds, a school or a chum slick starts; to a late joiner for every live event | Reliable |
 | `PlayerMoved` | player id, position, facing, animation id | Up to 10/s per moving player, never back to the mover; on join for everyone already there | Unreliable (reliable on join) |
-| `PlayerLeft` | player id | When a member leaves or is kicked | Reliable |
+| `PlayerLeft` | player id | When a member leaves or is kicked. From then on the client ignores that player's `PlayerMoved` and `LineUpdate` until `PlayerJoined` names them again, so a late packet cannot bring them back | Reliable |
+| `PlayerJoined` | player id | To everyone else when a player is greeted (a first join, a rejoin, or greeting a new host), just before their `PlayerMoved` | Reliable |
 | `LineUpdate` | player id, state, landing x/z, tension, progress, thrashing, winding up, cast id, seq | To everyone: at once when the line's state changes, otherwise 15/s while a line is out | Reliable on change, unreliable otherwise |
 | `FishingNews` | player id, event, fish id, size, cast id | To everyone, for each event on a line (cast, landed, bite, hooked, caught, snapped...) | Reliable |
 | `BiteSignal` | player id, tug, seconds waited, cast id | To everyone, when a bite clue is on | Reliable |
@@ -93,7 +94,7 @@ and decode them without ever throwing, so a modded host can't crash its players.
 - On the lake each seat is a lane of the north bank (`LakeBank`): 28 m of shore split into 12 lanes, each with a small gap, so lanes never overlap. A client clamps its own walking to the lane named in `Welcome`; the host refuses any `MoveState` outside the sender's lane with `PlayerCorrection`. Other players' lanes are read from their `PlayerMoved` positions, so seats need no message of their own.
 - When no seat is free the host sends `Rejected("Lake is full")` and removes the member. Steam's lobby limit normally stops a 13th player first.
 - `Welcome` gained its seat byte at the end of the payload. A decoder refuses a seat of 12 or more, and refuses the old seatless layout.
-- Server message type 14 is reserved for future host messages from this work; 13 (`Kicked`) belongs to the safety work.
+- Server message type 14 is `PlayerJoined`; 13 (`Kicked`) belongs to the safety work.
 
 ## Lobby metadata (discovery)
 
@@ -161,7 +162,7 @@ No new message type: a handoff is a new `Hello` to a different host. The code is
 
 | State | After the handoff |
 |---|---|
-| World clock, time of day, weather, after-rain flag, season/tide/moon debug overrides | Restored from the new host's mirror, which is at most one network delay behind the old host. The next `WorldSync` is sent at once |
+| World clock, time of day, weather, after-rain end, season/tide/moon debug overrides | Restored from the new host's mirror, which is at most one network delay behind the old host. The after-rain window keeps its original end hour, so it does not start over. The next `WorldSync` is sent at once |
 | Spot events (chum slicks, birds, schools) with their end hour and thrower | Restored. A client that already has an identical event ignores the replay, so nothing is doubled and the thrower is not charged chum again (`OwnChumThrown` fires only for a new event) |
 | Bans | Loaded into the gate and `Bans` from the metadata value (`LoadBans`). A banned player's `Hello` gets `Kicked(banned)` and no `Welcome`, as before. A banned ID never gets a reservation |
 | Players, seats, positions | Each known player gets a **reservation**: their seat (read from their `PlayerMoved` position through the bank for other players, from `Welcome` for the new host's own seat) and last position. They are not welcomed until they say `Hello`; when they do they get a new session id and the reserved seat and position (if the position is still legal). Until then their seat is held, so a newcomer cannot take it |

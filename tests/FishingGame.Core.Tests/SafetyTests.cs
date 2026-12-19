@@ -767,6 +767,30 @@ public sealed class SafetyTests : IDisposable
     }
 
     [Fact]
+    public void A_blocked_players_name_is_the_placeholder_until_unblocked_and_after_a_restart()
+    {
+        const string steamName = "xX_DistinctiveAngler_Xx";
+        var path = Path.Combine(_dir, "social", "blocks.json");
+        var filter = SocialFilter.Load(path);
+        Assert.Equal(steamName, filter.DisplayName(42, steamName));
+
+        filter.Block(42);
+        Assert.Equal(SocialFilter.BlockedName, filter.DisplayName(42, steamName));
+        Assert.DoesNotContain("Distinctive", filter.DisplayName(42, steamName));
+        Assert.Equal("Other", filter.DisplayName(43, "Other")); // only the blocked player is hidden
+
+        // Rejoining (a new run that loads the saved list) still shows the placeholder.
+        var again = SocialFilter.Load(path);
+        Assert.Equal(SocialFilter.BlockedName, again.DisplayName(42, steamName));
+
+        // A mute greys the player but keeps the name; an unblock brings the name back.
+        again.Mute(43);
+        Assert.Equal("Other", again.DisplayName(43, "Other"));
+        Assert.True(again.Unblock(42));
+        Assert.Equal(steamName, again.DisplayName(42, steamName));
+    }
+
+    [Fact]
     public void A_corrupt_block_list_is_backed_up_and_starts_empty()
     {
         Directory.CreateDirectory(_dir);

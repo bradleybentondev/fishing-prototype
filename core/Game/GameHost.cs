@@ -278,6 +278,7 @@ public sealed partial class GameHost
         _gate.MarkGreeted(id, player.SessionId);
         _players[id] = player;
         SendSnapshot(player);
+        Broadcast(new PlayerJoined(id), Delivery.Reliable, except: id);
         Broadcast(new PlayerMoved(id, player.X, player.Y, player.Z, player.Yaw, player.Animation), Delivery.Reliable, except: id);
     }
 
@@ -421,7 +422,7 @@ public sealed partial class GameHost
             (float)p.Session.Progress, p.Session.FishThrashing, p.Session.FishWindingUp, p.CastId, seq);
     }
 
-    private WorldSync Sync() => new(World.TotalHours, (float)World.TimeOfDayHours, World.Weather, World.AfterRain,
+    private WorldSync Sync() => new(World.TotalHours, (float)World.TimeOfDayHours, World.Weather, World.AfterRainEndsAtHour,
         World.SeasonOverride, World.TideOverride, World.MoonOverride);
 
     private static SpotEventStarted ToMessage(SpotEvent e) =>

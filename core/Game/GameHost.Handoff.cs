@@ -31,7 +31,7 @@ public sealed partial class GameHost
     public void Restore(HostSnapshot snapshot, IEnumerable<ulong> bans)
     {
         LoadBans(bans);
-        World.Restore(snapshot.TotalHours, snapshot.TimeOfDayHours, snapshot.Weather, snapshot.AfterRain,
+        World.Restore(snapshot.TotalHours, snapshot.TimeOfDayHours, snapshot.Weather, snapshot.AfterRainEndsAtHour,
             snapshot.SeasonOverride, snapshot.TideOverride, snapshot.MoonOverride, snapshot.SpotEvents);
         _nextEventRoll = World.TotalHours + 1;
         _nextWorldSync = 0;

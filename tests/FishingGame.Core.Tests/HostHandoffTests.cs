@@ -218,7 +218,7 @@ public class HostHandoffTests
                 new LineUpdate(id == 2 ? 3ul : 2ul, FishingState.Reeling, 1, 1, .5f, .5f, false, false, 9, 1_000_000),
                 new FishingNews(id, FishingEventKind.Caught, fish, 99, 99),
                 new FishingNews(id, FishingEventKind.Cancelled, "", 0, 99),
-                new WorldSync(5000, 3, Weather.Clear, false, null, null, null),
+                new WorldSync(5000, 3, Weather.Clear, 0, null, null, null),
                 new PlayerLeft(id == 2 ? 3ul : 2ul),
                 new Welcome(ProtocolLimits.ProtocolVersion, 12345, a.Client.ClientNonce, 7),
             })
@@ -321,6 +321,75 @@ public class HostHandoffTests
         Assert.Equal(2, first.Catches.Count);
         Assert.Equal(caught[0], first.Catches[0]);
         Assert.Equal(0, first.Cancelled);
+    }
+
+    [Fact]
+    public void A_remote_players_catch_count_survives_the_handoff_and_goes_when_they_leave()
+    {
+        var room = new Room(0.05);
+        var local = room.Join(2);
+        room.Join(3);
+        room.RunUntilWelcomed(2, 3);
+        var tally = new CatchTally();
+        tally.Watch(local.Client);
+        int lefts = 0;
+        local.Client.PlayerLeft += _ => lefts++;
+
+        var remote = room.Anglers[3];
+        room.FishUntil(() => remote.Caught >= 3, [3], seconds: 900);
+        room.Run(2, () => remote.Client.Line.State == FishingState.Idle);
+        room.Run(0.5);
+        Assert.Equal(3, tally[3]);
+
+        // 2 takes over and is welcomed before 3 has greeted the new host: 3 is missing from 2's roster for a while.
+        room.HandOff(2, [2, 3], [2, 3], [], silent: [3]);
+        room.RunUntilWelcomed(2);
+        Assert.False(local.Client.Others.ContainsKey(3));
+        Assert.Equal(0, lefts);
+        Assert.Equal(3, tally[3]);
+
+        // When 3 greets, their row returns with the same count.
+        remote.Client.Connect();
+        room.Run(5, () => remote.Client.Welcomed && local.Client.Others.ContainsKey(3));
+        Assert.True(local.Client.Others.ContainsKey(3));
+        Assert.Equal(3, tally[3]);
+
+        // 3 leaves the lobby for real: the host says so and the count goes.
+        room.New!.RemoveMember(3);
+        room.Run(1);
+        Assert.Equal(1, lefts);
+        Assert.Equal(0, tally[3]);
+    }
+
+    [Fact]
+    public void The_after_rain_window_keeps_its_original_end_through_the_handoff()
+    {
+        var room = new Room(0);
+        room.Join(2);
+        room.RunUntilWelcomed(2);
+        var old = room.Old!.World;
+        old.SetWeather(Weather.Rain);
+        old.SetWeather(Weather.Clear);
+        // Run until five in-game minutes of the window are left, then let the mirror catch up.
+        double fiveMinutes = 5.0 / 60;
+        room.Run(old.SecondsPerHour * (old.AfterRainHours - fiveMinutes) - 1);
+        room.Run(1.0);
+        double endsAt = old.AfterRainEndsAtHour;
+        Assert.True(old.AfterRain);
+        Assert.Equal(endsAt, room.Anglers[2].Client.World.AfterRainEndsAtHour, 1e-6);
+
+        var host = room.HandOff(2, [2], [2], []);
+        var world = host.World;
+        Assert.True(world.AfterRain);
+        Assert.Equal(endsAt, world.AfterRainEndsAtHour, 1e-6);
+
+        // A controlled clock: just before the original end it is still after rain; at the end it clears.
+        double hoursLeft = endsAt - world.TotalHours;
+        Assert.InRange(hoursLeft, fiveMinutes * 0.5, fiveMinutes * 1.5);
+        world.Tick(world.SecondsPerHour * (hoursLeft - 0.001));
+        Assert.True(world.AfterRain);
+        world.Tick(world.SecondsPerHour * 0.001 + 1e-9);
+        Assert.False(world.AfterRain);
     }
 
     [Fact]
@@ -450,7 +519,7 @@ public class HostHandoffTests
         w.WeatherChanged += _ => events++;
         w.SpotEventStarted += _ => events++;
         var chum = new SpotEvent(WorldEvent.Chum, WaterType.Lake, 3, 3, 6, 40, Rarity.Rare, 9);
-        w.Restore(30, 6, Weather.Clear, afterRain: true, Season.Autumn, null, null, [chum, chum with { EndsAtHour = 10 }]);
+        w.Restore(30, 6, Weather.Clear, afterRainEndsAtHour: 33, Season.Autumn, null, null, [chum, chum with { EndsAtHour = 10 }]);
 
         Assert.Equal(0, events);
         Assert.Equal(30, w.TotalHours);
@@ -464,10 +533,10 @@ public class HostHandoffTests
         Assert.Equal(2, w.SpotEvents.Count);
 
         var host = new WorldState(new Random(1));
-        host.Restore(50, 25, Weather.Clear, afterRain: false, null, null, null, []);
+        host.Restore(50, 25, Weather.Clear, afterRainEndsAtHour: 0, null, null, null, []);
         Assert.Equal(1, host.TimeOfDayHours);
         Assert.False(host.AfterRain);
-        host.Restore(50, 1, Weather.Clear, afterRain: true, null, null, null, []);
+        host.Restore(50, 1, Weather.Clear, afterRainEndsAtHour: 50 + host.AfterRainHours, null, null, null, []);
         Assert.True(host.AfterRain);
         host.Tick(host.SecondsPerHour * (host.AfterRainHours + 0.1));
         Assert.False(host.AfterRain);

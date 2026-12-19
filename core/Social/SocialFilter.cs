@@ -60,6 +60,12 @@ public sealed class SocialFilter
     public bool IsBlocked(ulong id) => _blocked.Contains(id);
     public bool IsMuted(ulong id) => _muted.Contains(id);
 
+    /// <summary>What a blocked player is called wherever their name would show (roster, name tag, dialogs).</summary>
+    public const string BlockedName = "Blocked player";
+
+    /// <summary>The name to show for a player: the placeholder while they are blocked, otherwise their own.</summary>
+    public string DisplayName(ulong id, string name) => _blocked.Contains(id) ? BlockedName : name;
+
     /// <summary>Whether chat from this player is dropped and their presence should be hidden or greyed.</summary>
     public bool IsHidden(ulong id) => _blocked.Contains(id) || _muted.Contains(id);
 

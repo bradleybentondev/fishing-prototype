@@ -36,6 +36,8 @@ public sealed class GameClient
     // Newest LineUpdate Seq applied per player. Kept after a player leaves: the host's counter keeps rising across
     // a rejoin, so a straggler from before they left is still older than anything that follows.
     private readonly Dictionary<ulong, uint> _lastSeq = [];
+    // Players the host said left. Their moves and lines are late packets until the host sends PlayerJoined for them.
+    private readonly HashSet<ulong> _departed = [];
     private uint _nonce = NewNonce();
     private uint _castCounter, _hostCast;
     private double _now;
@@ -147,6 +149,7 @@ public sealed class GameClient
         HostId = hostId;
         _lastSeq.Clear(); // a new host counts from the start
         _others.Clear();
+        _departed.Clear(); // the new host greets everyone afresh
         _pendingMove = null;
         _reeling = false;
         SilenceSeconds = 0;
@@ -172,7 +175,7 @@ public sealed class GameClient
         }
         foreach (var o in _others.Values.OrderBy(o => o.Id))
             players.Add(new PlayerSnapshot(o.Id, o.X, o.Y, o.Z, o.Yaw, bank?.SeatAt(o.X) ?? -1));
-        return new HostSnapshot(World.TotalHours, World.TimeOfDayHours, World.Weather, World.AfterRain,
+        return new HostSnapshot(World.TotalHours, World.TimeOfDayHours, World.Weather, World.AfterRainEndsAtHour,
             World.SeasonOverride, World.TideOverride, World.MoonOverride, [.. World.SpotEvents], players);
     }
 
@@ -302,7 +305,7 @@ public sealed class GameClient
                 break;
             case Rejected m: RejectedReason = m.Reason; break;
             case WorldSync m:
-                World.ApplySync(m.TotalHours, m.TimeOfDay, m.Weather, m.AfterRain, m.SeasonOverride, m.TideOverride, m.MoonOverride);
+                World.ApplySync(m.TotalHours, m.TimeOfDay, m.Weather, m.AfterRainEndsAtHour, m.SeasonOverride, m.TideOverride, m.MoonOverride);
                 break;
             case SpotEventStarted m:
                 // A repeat of an event this client already has (a new host replays them) is not a new throw.
@@ -310,18 +313,26 @@ public sealed class GameClient
                 if (added && m.Kind == WorldEvent.Chum && m.ByPlayer == Id && m.ChumTier is { } tier) OwnChumThrown?.Invoke(tier);
                 break;
             case PlayerMoved m:
-                if (m.PlayerId == Id) break;
+                if (m.PlayerId == Id || _departed.Contains(m.PlayerId)) break;
                 var other = Other(m.PlayerId);
                 other.X = m.X; other.Y = m.Y; other.Z = m.Z; other.Yaw = m.Yaw;
                 break;
             case Net.PlayerLeft m:
+                if (m.PlayerId != Id) _departed.Add(m.PlayerId);
                 if (_others.Remove(m.PlayerId))
                 {
                     NotifyRoster();
                     PlayerLeft?.Invoke(m.PlayerId);
                 }
                 break;
+            case PlayerJoined m:
+                if (m.PlayerId == Id) break;
+                _departed.Remove(m.PlayerId);
+                Other(m.PlayerId);
+                break;
             case LineUpdate m:
+                // A player who left stays gone until the host says they joined again, however new the update.
+                if (_departed.Contains(m.PlayerId)) break;
                 // Reliable and unreliable updates can reorder: only a newer one than the last applied may change the line.
                 if (m.Seq <= _lastSeq.GetValueOrDefault(m.PlayerId)) break;
                 _lastSeq[m.PlayerId] = m.Seq;
