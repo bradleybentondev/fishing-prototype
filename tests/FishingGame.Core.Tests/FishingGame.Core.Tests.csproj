@@ -21,6 +21,7 @@
   <!-- The tests validate the real fish data shipped with the game. -->
   <ItemGroup>
     <None Include="../../data/fish/*.json" LinkBase="data/fish" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../data/chat/*.txt" LinkBase="data/chat" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

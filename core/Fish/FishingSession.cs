@@ -1,6 +1,6 @@
 namespace FishingGame.Core.Fish;
 
-public enum FishingState { Idle, Casting, Waiting, Biting, Reeling }
+public enum FishingState { Idle, Casting, Waiting, Biting, Reeling, AutoReeling }
 
 public enum FishingEventKind { Cast, Landed, Bite, TooEarly, Hooked, Missed, NothingBiting, Caught, LineSnapped, GotAway, Cancelled }
 
@@ -15,6 +15,7 @@ public sealed record FishingEvent(FishingEventKind Kind, FishDefinition? Fish = 
 /// </summary>
 public sealed class FishingSession(IReadOnlyList<FishDefinition> roster, FishingTuning tuning, Random rng)
 {
+    public const double AutoReelSeconds = 0.65;
     private double _timer;
     private double _phaseTimer;
     private CastConditions? _conditions;
@@ -59,20 +60,32 @@ public sealed class FishingSession(IReadOnlyList<FishDefinition> roster, Fishing
     }
 
     /// <summary>The fishing button was pressed. Hooks during a bite; spooks the fish during the wait.</summary>
-    public void PressHook(List<FishingEvent> events)
+    public void PressHook(List<FishingEvent> events, HookChoice choice = HookChoice.Timed)
     {
         switch (State)
         {
             case FishingState.Biting:
+                if (_pendingFish!.Profile.Hookset != choice)
+                {
+                    Clear();
+                    events.Add(new(FishingEventKind.Missed));
+                    break;
+                }
                 HookedFish = _pendingFish;
                 HookedSizeCm = FishOdds.RollSizeCm(HookedFish!, rng);
+                events.Add(new(FishingEventKind.Hooked, HookedFish, HookedSizeCm));
+                if (!HookedFish.Profile.Tension)
+                {
+                    State = FishingState.AutoReeling;
+                    _timer = AutoReelSeconds;
+                    break;
+                }
                 FishStrength = StrengthOf(HookedFish!, HookedSizeCm);
                 Tension = 0;
                 Progress = tuning.StartProgress;
                 FishThrashing = true;
                 _phaseTimer = Range(tuning.MinThrashSeconds, tuning.MaxThrashSeconds);
                 State = FishingState.Reeling;
-                events.Add(new(FishingEventKind.Hooked, HookedFish, HookedSizeCm));
                 break;
             case FishingState.Waiting:
                 StartWait(extra: tuning.SpookExtraSeconds);
@@ -113,7 +126,7 @@ public sealed class FishingSession(IReadOnlyList<FishDefinition> roster, Fishing
                     break;
                 }
                 State = FishingState.Biting;
-                _timer = tuning.BiteWindowSeconds;
+                _timer = tuning.Windows.Duration(_pendingFish.Profile.RequiresChoice, tuning.RemoteSeat);
                 events.Add(new(FishingEventKind.Bite, _pendingFish));
                 break;
 
@@ -127,6 +140,15 @@ public sealed class FishingSession(IReadOnlyList<FishDefinition> roster, Fishing
                 }
                 break;
 
+            case FishingState.AutoReeling:
+                _timer -= dt;
+                Progress = Math.Clamp(1 - _timer / AutoReelSeconds, 0, 1);
+                if (_timer <= 0)
+                {
+                    events.Add(new(FishingEventKind.Caught, HookedFish, HookedSizeCm));
+                    Clear();
+                }
+                break;
             case FishingState.Reeling:
                 Fight(dt, reeling, events);
                 break;
@@ -187,21 +209,27 @@ public sealed class FishingSession(IReadOnlyList<FishDefinition> roster, Fishing
         return 0.4 + 0.5 * species + 0.3 * individual;
     }
 
-    /// <summary>The tug a bite shows: authored in the fish's bite profile, or by maximum size when it has none.</summary>
-    public static Tug TugOf(FishDefinition fish) => fish.Bite?.Tug ?? DefaultTug(fish);
+    /// <summary>Keep the cue consistent with the hookset, then fall back to authored clues or size.</summary>
+    public static Tug TugOf(FishDefinition fish) => fish.Profile.Tug switch
+    {
+        TugClass.Light => Tug.Light,
+        TugClass.Strong => Tug.Strong,
+        TugClass.Heavy => Tug.Heavy,
+        _ => fish.Bite?.Tug ?? DefaultTug(fish)
+    };
 
     /// <summary>The tug's wire name, as BiteSignal carries it.</summary>
     public static string TugFor(FishDefinition fish) => TugOf(fish).ToString();
 
     /// <summary>
     /// The range a bite-clue wait is drawn from, before chum. Fish without an authored profile get a
-    /// band of the tuning window by their size-based tug; the bands overlap so the delay stays a clue.
+    /// band of the tuning window by their tug; the bands overlap so the delay stays a clue.
     /// </summary>
     public static WaitRange WaitRangeFor(FishDefinition fish, FishingTuning tuning)
     {
         if (fish.Bite is { } bite) return bite.WaitSeconds;
         double min = tuning.MinWaitSeconds, span = tuning.MaxWaitSeconds - min;
-        double offset = DefaultTug(fish) switch { Tug.Light => 0, Tug.Strong => .2, _ => .4 };
+        double offset = TugOf(fish) switch { Tug.Light => 0, Tug.Strong => .2, _ => .4 };
         return new(min + span * offset, min + span * (offset + .6));
     }
 
@@ -236,6 +264,7 @@ public sealed class FishingSession(IReadOnlyList<FishDefinition> roster, Fishing
         Progress = 0;
         FishThrashing = false;
         FishWindingUp = false;
+        FishStrength = 0;
         _timer = 0;
     }
 

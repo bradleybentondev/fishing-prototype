@@ -81,6 +81,14 @@ public sealed class SteamTransport : ITransport, IDisposable
         return (status.m_nPing, (info.m_nFlags & Constants.k_nSteamNetworkConnectionInfoFlags_Relayed) != 0);
     }
 
+    /// <summary>Closes the P2P session with a peer that left, so a stale session can't linger into the next lobby.</summary>
+    public void ClosePeer(ulong id)
+    {
+        var identity = new SteamNetworkingIdentity();
+        identity.SetSteamID(new CSteamID(id));
+        SteamNetworkingMessages.CloseSessionWithUser(ref identity);
+    }
+
     private void OnSessionRequest(SteamNetworkingMessagesSessionRequest_t request)
     {
         var identity = request.m_identityRemote;

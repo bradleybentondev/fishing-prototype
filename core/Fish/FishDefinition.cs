@@ -1,5 +1,18 @@
 namespace FishingGame.Core.Fish;
 
+public enum TugClass { Light, Strong, Heavy }
+public enum HookChoice { Timed = 0, Gentle = 1, Firm = 2 }
+
+/// <summary>Omitted profiles keep the original timed hook and manual fight.</summary>
+public sealed record FishingProfile
+{
+    public TugClass? Tug { get; init; }
+    public HookChoice Hookset { get; init; } = HookChoice.Timed;
+    public bool Tension { get; init; } = true;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool RequiresChoice => Hookset != HookChoice.Timed;
+}
+
 /// <summary>
 /// One fish, as written in data/fish/*.json. Seasons, time windows and waters are hard gates:
 /// outside them the fish never bites. Main factors drive the odds; minor modifiers only nudge them.
@@ -33,6 +46,7 @@ public sealed record FishDefinition
     public BiteProfile? Bite { get; init; }
 
     /// <summary>Money paid when sold, spent on cosmetics and gear.</summary>
+    public FishingProfile Profile { get; init; } = new();
     public required int SellValue { get; init; }
 }
 

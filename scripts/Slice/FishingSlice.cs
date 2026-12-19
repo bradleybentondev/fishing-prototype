@@ -64,7 +64,7 @@ public partial class FishingSlice : Node3D
     /// <summary>The host takes one chum throw per 30 s and drops the rest; wait a little longer than that.</summary>
     private const double ChumCooldownSeconds = 31;
 
-    private readonly FishingTuning _tuning = new();
+    private FishingTuning _tuning = new();
     private readonly Random _rng = new();
     private IReadOnlyList<FishDefinition> _roster = null!;
     private PlayerProgress _progress = null!;
@@ -139,6 +139,7 @@ public partial class FishingSlice : Node3D
         var args = OS.GetCmdlineUserArgs();
         _autoplay = args.Contains("--autoplay");
         _rttMs = LatencyArg(args);
+        _tuning = new FishingTuning { Windows = FishDatabase.LoadBiteWindows() };
 
         var roster = FishDatabase.LoadAll();
         _roster = roster;
@@ -186,7 +187,7 @@ public partial class FishingSlice : Node3D
         _host = new GameHost(_hub.Connect(HostId), _roster, new Random(), _tuning)
         {
             // A local player sees the bite at once, so the window only needs slack when latency is simulated.
-            BiteSlackSeconds = _rttMs > 0 ? 0.25 : 0,
+            LocalPlayerId = _rttMs > 0 ? null : LocalId,
         };
         _host.Log += m => GD.Print($"Host: {m}");
 
@@ -311,7 +312,7 @@ public partial class FishingSlice : Node3D
         }
         else if (line.State is FishingState.Waiting or FishingState.Biting && fishPressed)
         {
-            _client.Hook();
+            _client.Hook(HookInput.Read(_client.CurrentBite));
             _needRelease = false;
         }
 
@@ -477,13 +478,15 @@ public partial class FishingSlice : Node3D
         switch (e.Kind)
         {
             case FishingEventKind.Landed: _hud.Say($"Waiting for a bite in the {CastWaterName}...", 2.5); break;
-            case FishingEventKind.Bite: _hud.Say("!", _tuning.BiteWindowSeconds, new Color(1f, 0.85f, 0.2f)); break;
+            case FishingEventKind.Bite: _hud.Say(HookInput.Prompt(_client.CurrentBite), _tuning.Windows.Duration(_client.CurrentBite?.RequiresChoice == true, _rttMs > 0), new Color(1f, 0.85f, 0.2f)); break;
             case FishingEventKind.TooEarly: _hud.Say("Too early. You spooked it.", 2); break;
             case FishingEventKind.Hooked:
                 // The host doesn't track bait stock: we spend the bait this cast was made with.
                 string bait = _castBait;
                 _progress.OnHooked(bait);
-                if (_progress.HasBait(bait)) _hud.Say("Hooked! Reel while it rests, let go when it tugs.", 2.5);
+                if (_progress.HasBait(bait))
+                    _hud.Say(_client.CurrentBite is { Tension: false } ? "Hooked! Reeling in..." :
+                        "Hooked! Reel while it rests, let go when it tugs.", 2.5);
                 else
                 {
                     if (CurrentBait == bait) _baitIndex = Baits.All.ToList().IndexOf(Shop.FreeBait);
@@ -491,7 +494,7 @@ public partial class FishingSlice : Node3D
                 }
                 SaveProfile();
                 break;
-            case FishingEventKind.Missed: _hud.Say("It let go. Hook faster next time.", 2.5); break;
+            case FishingEventKind.Missed: _hud.Say("It let go. Check the timing and tug.", 2.5); break;
             case FishingEventKind.NothingBiting: _hud.Say("Nothing's biting here right now. Try another time, place or bait.", 3.5); break;
             case FishingEventKind.LineSnapped: _hud.Say("Snap! The line broke.", 2.5, new Color(1f, 0.4f, 0.35f)); break;
             case FishingEventKind.GotAway: _hud.Say("It swam off. Keep some tension on it.", 2.5); break;
@@ -580,6 +583,7 @@ public partial class FishingSlice : Node3D
                 return castFrom.Lerp(landing, k) + Vector3.Up * (4f * k * (1 - k) * 3f);
             case FishingState.Biting:
                 return landing + Vector3.Down * 0.3f + new Vector3(Mathf.Sin(t * 40) * 0.05f, 0, 0);
+            case FishingState.AutoReeling:
             case FishingState.Reeling:
                 var shore = angler.GlobalPosition - angler.GlobalBasis.Z * 1.5f;
                 shore.Y = 0.05f;
