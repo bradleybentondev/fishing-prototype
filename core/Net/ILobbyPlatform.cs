@@ -31,8 +31,23 @@ public interface ILobbyPlatform
     /// <summary>True when the ID has the shape of a lobby on this platform.</summary>
     bool IsLobbyId(ulong id);
 
+    /// <summary>The local player's region tag for listings (a country code on Steam), or empty when unknown.</summary>
+    string LocalRegion { get; }
+
     /// <summary>Starts creating a lobby; the answer arrives through CreateCompleted.</summary>
-    void CreateLobby(int maxMembers);
+    void CreateLobby(int maxMembers, LobbyVisibility visibility);
+
+    /// <summary>Changes who can find a lobby this player owns. Private lobbies are never listed.</summary>
+    void SetVisibility(ulong lobbyId, LobbyVisibility visibility);
+
+    /// <summary>The member cap the lobby was created with, or 0 when unknown.</summary>
+    int MemberLimitOf(ulong lobbyId);
+
+    /// <summary>
+    /// Starts a lobby search; the answer arrives once through LobbyListReceived. Lobby data may still be loading for
+    /// some of the IDs, and LobbyUpdated fires when it lands.
+    /// </summary>
+    void RequestLobbyList(LobbyQuery query);
 
     /// <summary>Starts joining a lobby; the answer arrives through EnterCompleted.</summary>
     void JoinLobby(ulong lobbyId);
@@ -57,4 +72,7 @@ public interface ILobbyPlatform
 
     /// <summary>Lobby data or ownership may have changed.</summary>
     event Action<ulong>? LobbyUpdated;
+
+    /// <summary>The lobby IDs one RequestLobbyList found (possibly none).</summary>
+    event Action<IReadOnlyList<ulong>>? LobbyListReceived;
 }

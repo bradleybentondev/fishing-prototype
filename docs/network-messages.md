@@ -55,8 +55,8 @@ and decode them without ever throwing, so a modded host can't crash its players.
 
 | Message | Payload | Sent | Delivery |
 |---|---|---|---|
-| `Welcome` | protocol version, session id, client nonce | When `Hello` matches; again, unchanged, for a repeated `Hello` with the same nonce | Reliable |
-| `Rejected` | reason text | When `Hello` doesn't match (protocol, build or fish data); the host then removes the member | Reliable |
+| `Welcome` | protocol version, session id, client nonce, seat (u8, 0 to 11, last byte) | When `Hello` matches; again, unchanged, for a repeated `Hello` with the same nonce | Reliable |
+| `Rejected` | reason text | When `Hello` doesn't match (protocol, build or fish data) or every seat is taken (`Lake is full`); the host then removes the member | Reliable |
 | `WorldSync` | total hours, time of day, weather, after-rain flag, season/tide/moon debug overrides | On join, when the weather changes, after a debug change, and every 5 s | Reliable |
 | `SpotEventStarted` | kind, chum tier, water, x, z, radius, end hour, thrower id | When birds, a school or a chum slick starts; to a late joiner for every live event | Reliable |
 | `PlayerMoved` | player id, position, facing, animation id | Up to 10/s per moving player, never back to the mover; on join for everyone already there | Unreliable (reliable on join) |
@@ -66,6 +66,31 @@ and decode them without ever throwing, so a modded host can't crash its players.
 | `BiteSignal` | player id, tug, seconds waited, cast id | To everyone, when a bite clue is on | Reliable |
 | `ActionRejected` | message type, code (busy, unknown bait, lands on land, hello first, stale, duplicate) | To the sender of a refused intent | Reliable |
 | `PlayerCorrection` | position | To a player whose move was refused; the client snaps back | Reliable |
+
+## Seats (up to 12 players)
+
+- A lobby holds up to `ProtocolLimits.MaxPlayers` (12) players. The host gives each greeted player the **lowest free seat** (0 to 11) and frees it when they leave or are removed. A restarted join keeps its seat. The host's own player always takes seat 0.
+- On the lake each seat is a lane of the north bank (`LakeBank`): 28 m of shore split into 12 lanes, each with a small gap, so lanes never overlap. A client clamps its own walking to the lane named in `Welcome`; the host refuses any `MoveState` outside the sender's lane with `PlayerCorrection`. Other players' lanes are read from their `PlayerMoved` positions, so seats need no message of their own.
+- When no seat is free the host sends `Rejected("Lake is full")` and removes the member. Steam's lobby limit normally stops a 13th player first.
+- `Welcome` gained its seat byte at the end of the payload. A decoder refuses a seat of 12 or more, and refuses the old seatless layout.
+- Server message type 14 is reserved for future host messages from this work; 13 (`Kicked`) belongs to the safety work.
+
+## Lobby metadata (discovery)
+
+The owner writes these when the lobby is created and keeps `fg_occ` current; everyone reads them. `core/Net/LobbyDiscovery.cs` encodes, decodes and filters them without Steam.
+
+| Key | Value |
+|---|---|
+| `fg_game` | The build tag (`lake-3`); lobbies without it are not ours |
+| `fg_name` | Display name, at most 40 characters |
+| `fg_vis` | `public`, `friends` or `private`; anything else reads as private |
+| `fg_region` | Region tag (Steam country code), upper case, at most 8 characters |
+| `fg_occ` | `current/max`, for example `3/12` |
+| `fg_proto` | Protocol version |
+| `fg_packs` | Fish-data content hash, 16 hex digits |
+| `fg_nospoil` | `1` when the host asked players not to share discoveries |
+
+Public rooms are closed (`LobbyDiscovery.PublicRoomsEnabled = false`) until the safety work (#15) is signed off: a public create becomes friends-only with a note and public lobbies are neither requested nor listed. Private lobbies are never listed; they are joined by invite or lobby ID.
 
 ## Joining and rejoining
 

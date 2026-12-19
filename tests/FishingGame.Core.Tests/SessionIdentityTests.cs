@@ -697,7 +697,7 @@ public class SessionIdentityTests
             }
         }
 
-        host.SetGuest(2);
+        host.AddMember(2);
         Tick(80);
         Assert.True(two.Client.Welcomed);
         two.Client.Cast(0, 0.5, "worm");
@@ -705,7 +705,8 @@ public class SessionIdentityTests
         Assert.Equal(FishingState.Biting, two.Client.Line.State);
 
         two.Client.Hook(); // in flight for 300 ms
-        host.SetGuest(3);
+        host.RemoveMember(2);
+        host.AddMember(3);
         Tick(120);
 
         Assert.True(three.Client.Welcomed);

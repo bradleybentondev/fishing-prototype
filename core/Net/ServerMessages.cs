@@ -42,8 +42,9 @@ public interface IServerMessage
 /// <summary>
 /// The host accepted a Hello. SessionId is a fresh non-zero number the client must put on every later message;
 /// ClientNonce echoes the Hello it answers, so the client can ignore a Welcome for an earlier attempt.
+/// Seat is the bank lane the host gave this player (0 to MaxPlayers - 1); it stays the same while they stay.
 /// </summary>
-public sealed record Welcome(ushort ProtocolVersion, uint SessionId, uint ClientNonce) : IServerMessage
+public sealed record Welcome(ushort ProtocolVersion, uint SessionId, uint ClientNonce, byte Seat = 0) : IServerMessage
 { public ServerMessageType Type => ServerMessageType.Welcome; }
 
 /// <summary>The host refused the join (version or content mismatch). The client should leave.</summary>
@@ -110,7 +111,7 @@ public static partial class ServerCodec
         w.U8((byte)message.Type);
         switch (message)
         {
-            case Welcome m: w.U16(m.ProtocolVersion); w.U32(m.SessionId); w.U32(m.ClientNonce); break;
+            case Welcome m: w.U16(m.ProtocolVersion); w.U32(m.SessionId); w.U32(m.ClientNonce); w.U8(m.Seat); break;
             case Rejected m: w.Str(m.Reason); break;
             case WorldSync m:
                 w.U64(BitConverter.DoubleToUInt64Bits(m.TotalHours)); w.F32(m.TimeOfDay); w.U8((byte)m.Weather); w.U8(m.AfterRain ? (byte)1 : (byte)0);
@@ -158,8 +159,9 @@ public static partial class ServerCodec
         switch (type)
         {
             case ServerMessageType.Welcome:
-                return r.U16(out var ver) && r.U32(out var session) && r.U32(out var nonce) && session != 0 && nonce != 0
-                    ? new Welcome(ver, session, nonce) : null;
+                return r.U16(out var ver) && r.U32(out var session) && r.U32(out var nonce) && r.U8(out var seat)
+                    && session != 0 && nonce != 0 && seat < ProtocolLimits.MaxPlayers
+                    ? new Welcome(ver, session, nonce, seat) : null;
             case ServerMessageType.Rejected:
                 return r.Str(ProtocolLimits.MaxChatBytes, out var reason) ? new Rejected(MessageCodec.SanitizeChat(reason)) : null;
             case ServerMessageType.WorldSync:

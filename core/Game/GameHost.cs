@@ -18,6 +18,8 @@ public sealed class GameHost
         public FishingSession Session { get; } = session;
         public float X = WorldMap.SpawnX, Y, Z = WorldMap.SpawnZ, Yaw;
         public ushort Animation;
+        /// <summary>The bank lane this player holds until they leave (0 to MaxPlayers - 1).</summary>
+        public int Seat;
         public double LastMoveAt;
         public double WaitSeconds;
         public bool MoveDirty = true;
@@ -89,6 +91,9 @@ public sealed class GameHost
     public ulong? LocalPlayerId { get; init; }
     public LakeBank? Bank { get; init; }
 
+    /// <summary>Most players the host seats at once. The next Hello is refused with "Lake is full".</summary>
+    public int MaxPlayers { get; init; } = ProtocolLimits.MaxPlayers;
+
     /// <summary>Spawns birds-diving and school events on salt water by itself. Tests turn it off.</summary>
     public bool RandomSpotEvents { get; init; } = true;
 
@@ -101,6 +106,7 @@ public sealed class GameHost
     public void SyncWorldNow() => _nextWorldSync = 0;
 
     public FishingState LineState(ulong player) => _players.TryGetValue(player, out var p) ? p.Session.State : FishingState.Idle;
+    public int SeatOf(ulong player) => _players.TryGetValue(player, out var p) ? p.Seat : -1;
     public (float X, float Z) PositionOf(ulong player) => _players.TryGetValue(player, out var p) ? (p.X, p.Z) : (float.NaN, float.NaN);
 
     /// <summary>A player joined the lobby (Steam callback, or the loopback test). They still have to say Hello.</summary>
@@ -227,7 +233,7 @@ public sealed class GameHost
             // The first Welcome may have been lost: the same nonce is a retry, so answer it the same way and change nothing.
             if (existing.Nonce == hello.ClientNonce)
             {
-                Send(id, new Welcome(ProtocolLimits.ProtocolVersion, existing.SessionId, existing.Nonce), Delivery.Reliable);
+                Send(id, new Welcome(ProtocolLimits.ProtocolVersion, existing.SessionId, existing.Nonce, (byte)existing.Seat), Delivery.Reliable);
                 return;
             }
             // A new nonce means the client restarted its join. Whatever it had out belongs to the old session.
@@ -247,9 +253,18 @@ public sealed class GameHost
             return;
         }
 
+        int seat = FreeSeat(id);
+        if (seat < 0)
+        {
+            Log?.Invoke($"Rejected {id}: lake is full");
+            Send(id, new Rejected("Lake is full"), Delivery.Reliable);
+            RemoveMember(id);
+            return;
+        }
+
         var tuning = id == LocalPlayerId ? _tuning : _tuning with { BiteWindowSeconds = _tuning.BiteWindowSeconds + BiteSlackSeconds };
-        var player = new Player(id, new FishingSession(_roster, tuning, _rng)) { LastMoveAt = _now };
-        if (Bank != null) { player.X = Bank.StartX(id); player.Z = LakeBank.Z; }
+        var player = new Player(id, new FishingSession(_roster, tuning, _rng)) { LastMoveAt = _now, Seat = seat };
+        if (Bank != null) { player.X = LakeBank.StartX(seat); player.Z = LakeBank.Z; }
         player.Nonce = hello.ClientNonce;
         player.SessionId = NewSessionId(0);
         _gate.MarkGreeted(id, player.SessionId);
@@ -262,7 +277,7 @@ public sealed class GameHost
     private void SendSnapshot(Player player)
     {
         var id = player.Id;
-        Send(id, new Welcome(ProtocolLimits.ProtocolVersion, player.SessionId, player.Nonce), Delivery.Reliable);
+        Send(id, new Welcome(ProtocolLimits.ProtocolVersion, player.SessionId, player.Nonce, (byte)player.Seat), Delivery.Reliable);
         Send(id, Sync(), Delivery.Reliable);
         foreach (var e in World.SpotEvents) Send(id, ToMessage(e), Delivery.Reliable);
         foreach (var other in _players.Values.Where(o => o.Id != id))
@@ -270,6 +285,22 @@ public sealed class GameHost
             Send(id, new PlayerMoved(other.Id, other.X, other.Y, other.Z, other.Yaw, other.Animation), Delivery.Reliable);
             if (other.Session.State != FishingState.Idle) Send(id, LineOf(other), Delivery.Reliable);
         }
+    }
+
+    /// <summary>
+    /// The lowest free seat, or -1 when the room is full. While the host's own player hasn't greeted yet, seat 0 is
+    /// held for them so the host always stands in the first lane.
+    /// </summary>
+    private int FreeSeat(ulong id)
+    {
+        int seats = Math.Min(MaxPlayers, Bank?.Seats ?? ProtocolLimits.MaxPlayers);
+        seats = Math.Min(seats, ProtocolLimits.MaxPlayers);
+        ulong taken = 0;
+        foreach (var p in _players.Values) taken |= 1UL << p.Seat;
+        bool holdForHost = LocalPlayerId is { } local && local != id && !_players.ContainsKey(local);
+        for (int seat = holdForHost ? 1 : 0; seat < seats; seat++)
+            if ((taken & (1UL << seat)) == 0) return seat;
+        return -1;
     }
 
     /// <summary>A fresh random non-zero id that differs from the one it replaces. Not drawn from the game's seeded RNG.</summary>
@@ -297,7 +328,7 @@ public sealed class GameHost
         p.MoveDirty = true;
         if (!moved) return;
 
-        bool legal = (Bank == null || Bank.Allows(p.Id, m.X, m.Y, m.Z))
+        bool legal = (Bank == null || Bank.Allows(p.Seat, m.X, m.Y, m.Z))
             && p.Session.State == FishingState.Idle && distance <= allowed && WorldMap.Walkable(m.X, m.Z) && MathF.Abs(m.Y) < 5;
         if (!legal)
         {

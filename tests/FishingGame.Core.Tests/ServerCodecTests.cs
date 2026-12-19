@@ -8,6 +8,7 @@ public class ServerCodecTests
     public static TheoryData<IServerMessage> AllMessages() => new()
     {
         new Welcome(2, 0xCAFE, 0xBEEF),
+        new Welcome(2, 0xCAFE, 0xBEEF, 11),
         new ChatLine(7, "Hello lake"),
         new BiteSignal(7, "Strong", 4.5f, 4),
         new Rejected("Your fish data differs from the host's"),
@@ -48,6 +49,23 @@ public class ServerCodecTests
         var news = ServerCodec.Encode(new FishingNews(7, FishingEventKind.Caught, "walleye", 50, 1));
         news[13] = (byte)'W'; // uppercase breaks the id pattern
         Assert.False(ServerCodec.TryDecode(news, out _, out _));
+    }
+
+    [Fact]
+    public void Welcome_seat_is_the_last_byte_and_a_seat_beyond_the_room_is_refused()
+    {
+        var bytes = ServerCodec.Encode(new Welcome(2, 7, 9, 5));
+        Assert.Equal(1 + 2 + 4 + 4 + 1, bytes.Length);
+        Assert.Equal(5, bytes[^1]);
+        Assert.True(ServerCodec.TryDecode(bytes, out var message, out _));
+        Assert.Equal(5, ((Welcome)message!).Seat);
+
+        bytes[^1] = ProtocolLimits.MaxPlayers;
+        Assert.False(ServerCodec.TryDecode(bytes, out _, out _));
+        bytes[^1] = 255;
+        Assert.False(ServerCodec.TryDecode(bytes, out _, out _));
+        // The old layout, without a seat, is refused rather than guessed at.
+        Assert.False(ServerCodec.TryDecode(bytes.AsSpan(0, bytes.Length - 1), out _, out _));
     }
 
     [Fact]

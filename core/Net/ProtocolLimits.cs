@@ -14,6 +14,9 @@ public static class ProtocolLimits
     public const int MaxIdBytes = 48;
     public const int MaxCosmeticSlots = 8;
 
+    /// <summary>Most players one lobby may hold, the host's own seat included. Seats are numbered 0 to MaxPlayers - 1.</summary>
+    public const int MaxPlayers = 12;
+
     public const int JournalChunkBytes = 900;
     public const int MaxJournalBytes = 64 * 1024;
     public const int MaxJournalChunks = (MaxJournalBytes + JournalChunkBytes - 1) / JournalChunkBytes;

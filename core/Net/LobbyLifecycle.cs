@@ -11,16 +11,21 @@ public sealed class LobbyLifecycle : IDisposable
 
     private readonly ILobbyPlatform _platform;
     private readonly string _expectedGame;
+    private readonly ulong _contentHash;
     private readonly List<ulong> _members = [];
     private readonly Dictionary<ulong, MemberChange> _hints = [];
     private double _age;
     private ulong _joining;
     private ulong _ownerAtEntry;
+    private int _maxMembers;
+    private string? _occupancy;
 
-    public LobbyLifecycle(ILobbyPlatform platform, string expectedGame)
+    /// <summary>The content hash goes into the listing so the browser can hide lobbies this build can't play in.</summary>
+    public LobbyLifecycle(ILobbyPlatform platform, string expectedGame, ulong contentHash = 0)
     {
         _platform = platform;
         _expectedGame = expectedGame;
+        _contentHash = contentHash;
         _platform.CreateCompleted += OnCreateCompleted;
         _platform.EnterCompleted += OnEnterCompleted;
         _platform.MemberChanged += OnMemberChanged;
@@ -31,6 +36,18 @@ public sealed class LobbyLifecycle : IDisposable
     public ulong LobbyId { get; private set; }
     public ulong OwnerId { get; private set; }
     public bool Hosting { get; private set; }
+
+    /// <summary>Public rooms are closed until the safety review (#15); tests and a later release can open them.</summary>
+    public bool PublicRoomsEnabled { get; set; } = LobbyDiscovery.PublicRoomsEnabled;
+
+    /// <summary>Who can find the lobby this player hosts, after any fallback from public.</summary>
+    public LobbyVisibility Visibility { get; private set; } = LobbyVisibility.FriendsOnly;
+
+    /// <summary>True when the host asked players not to share discoveries.</summary>
+    public bool NoSpoilers { get; private set; }
+
+    /// <summary>Something the host should read about the room they created, such as "public rooms are closed". Null when nothing to say.</summary>
+    public string? Note { get; private set; }
 
     /// <summary>The latest status message, whether the lobby failed, ended or was left.</summary>
     public string? Reason { get; private set; }
@@ -84,12 +101,39 @@ public sealed class LobbyLifecycle : IDisposable
         return true;
     }
 
-    /// <summary>Starts hosting. Ignored while busy or already in a lobby.</summary>
-    public bool Create(int maxMembers)
+    /// <summary>
+    /// Starts hosting. Ignored while busy or already in a lobby. A public request falls back to friends-only while
+    /// public rooms are closed, and Note says so. Private rooms are never listed.
+    /// </summary>
+    public bool Create(int maxMembers, LobbyVisibility visibility = LobbyVisibility.FriendsOnly, bool noSpoilers = false)
     {
         if (IsBusy || InLobby) return false;
         Begin(LobbyState.Creating);
-        _platform.CreateLobby(maxMembers);
+        _maxMembers = maxMembers;
+        NoSpoilers = noSpoilers;
+        Visibility = LobbyDiscovery.Effective(visibility, PublicRoomsEnabled);
+        Note = Visibility != visibility ? LobbyDiscovery.PublicClosedNote : null;
+        _platform.CreateLobby(maxMembers, Visibility);
+        return true;
+    }
+
+    /// <summary>Changes who can find the lobby this player hosts. Public falls back like Create. False when not hosting.</summary>
+    public bool SetVisibility(LobbyVisibility visibility)
+    {
+        if (!InLobby || !Hosting) return false;
+        Visibility = LobbyDiscovery.Effective(visibility, PublicRoomsEnabled);
+        Note = Visibility != visibility ? LobbyDiscovery.PublicClosedNote : null;
+        _platform.SetVisibility(LobbyId, Visibility);
+        _platform.SetData(LobbyId, LobbyMetadata.Visibility, LobbyDiscovery.Encode(Visibility));
+        return true;
+    }
+
+    /// <summary>Tells browsers whether this room asks players not to share discoveries. False when not hosting.</summary>
+    public bool SetNoSpoilers(bool noSpoilers)
+    {
+        if (!InLobby || !Hosting) return false;
+        NoSpoilers = noSpoilers;
+        _platform.SetData(LobbyId, LobbyMetadata.NoSpoilers, noSpoilers ? "1" : "0");
         return true;
     }
 
@@ -163,6 +207,11 @@ public sealed class LobbyLifecycle : IDisposable
     {
         Clear();
         Reason = null;
+        Note = null;
+        NoSpoilers = false;
+        _maxMembers = 0;
+        _occupancy = null;
+        Visibility = LobbyVisibility.FriendsOnly;
         SetState(state);
     }
 
@@ -200,7 +249,7 @@ public sealed class LobbyLifecycle : IDisposable
             return;
         }
         if (result != LobbyCreateResult.Success || lobbyId == 0) { Fail(DescribeCreate(result)); return; }
-        _platform.SetData(lobbyId, LobbyMetadata.GameKey, _expectedGame);
+        PublishListing(lobbyId);
         Enter(lobbyId, true);
     }
 
@@ -227,6 +276,7 @@ public sealed class LobbyLifecycle : IDisposable
         _members.AddRange(_platform.MembersOf(lobbyId));
         if (!_members.Contains(_platform.LocalId)) _members.Add(_platform.LocalId);
         Reason = null;
+        if (hosting) PublishOccupancy();
         SetState(LobbyState.InLobby);
         Entered?.Invoke(lobbyId, hosting);
         foreach (var id in _members.ToArray())
@@ -266,6 +316,7 @@ public sealed class LobbyLifecycle : IDisposable
             var id = _members[i];
             if (id == local || Contains(current, id)) continue;
             _members.RemoveAt(i);
+            if (Hosting) PublishOccupancy();
             _hints.Remove(id, out var why);
             MemberLeft?.Invoke(id, why == MemberChange.Joined ? MemberChange.Left : why);
             if (State != LobbyState.InLobby || LobbyId != lobby) return;
@@ -274,6 +325,7 @@ public sealed class LobbyLifecycle : IDisposable
         {
             if (id == 0 || _members.Contains(id)) continue;
             _members.Add(id);
+            if (Hosting) PublishOccupancy();
             MemberJoined?.Invoke(id);
             if (State != LobbyState.InLobby || LobbyId != lobby) return;
         }
@@ -286,6 +338,27 @@ public sealed class LobbyLifecycle : IDisposable
         Reason = "Host left";
         SetState(LobbyState.Idle);
         HostLeft?.Invoke("Host left");
+    }
+
+    /// <summary>Writes everything a browser reads about this lobby. The owner does this once, when the lobby exists.</summary>
+    private void PublishListing(ulong lobbyId)
+    {
+        var name = LobbyDiscovery.CleanName(_platform.NameOf(_platform.LocalId));
+        var listing = new LobbyListing(lobbyId, name.Length > 0 ? name + "'s lake" : "Lake", Visibility,
+            _platform.LocalRegion, Math.Max(1, _members.Count), Math.Max(1, _maxMembers), _expectedGame,
+            ProtocolLimits.ProtocolVersion, _contentHash, NoSpoilers);
+        foreach (var (key, value) in listing.Encode()) _platform.SetData(lobbyId, key, value);
+        _occupancy = LobbyListing.EncodeOccupancy(listing.Players, listing.MaxPlayers);
+    }
+
+    /// <summary>Keeps "current/max" in the metadata up to date; the owner only, and only when it changed.</summary>
+    private void PublishOccupancy()
+    {
+        if (LobbyId == 0 || _maxMembers <= 0) return;
+        var text = LobbyListing.EncodeOccupancy(Math.Clamp(_members.Count, 1, _maxMembers), _maxMembers);
+        if (text == _occupancy) return;
+        _occupancy = text;
+        _platform.SetData(LobbyId, LobbyMetadata.Occupancy, text);
     }
 
     private static bool Contains(IReadOnlyList<ulong> list, ulong id)

@@ -12,9 +12,17 @@ internal sealed class FakeLobbyPlatform : ILobbyPlatform
     private readonly Dictionary<ulong, List<ulong>> _members = [];
     private readonly Dictionary<ulong, ulong> _owners = [];
     private readonly Dictionary<ulong, Dictionary<string, string>> _data = [];
+    private readonly Dictionary<ulong, int> _limits = [];
 
     public ulong LocalId => Local;
+    public string LocalRegion { get; set; } = "us";
     public int CreateRequests { get; private set; }
+    public (int Max, LobbyVisibility Visibility) LastCreate { get; private set; }
+    public List<(ulong Lobby, LobbyVisibility Visibility)> VisibilityChanges { get; } = [];
+    public List<LobbyQuery> ListRequests { get; } = [];
+
+    /// <summary>Every SetData call, in order, so tests can check what the owner wrote and when.</summary>
+    public List<(ulong Lobby, string Key, string Value)> Writes { get; } = [];
     public List<ulong> JoinRequests { get; } = [];
     public List<ulong> LeaveRequests { get; } = [];
 
@@ -22,9 +30,20 @@ internal sealed class FakeLobbyPlatform : ILobbyPlatform
     public event Action<ulong, LobbyEnterResponse>? EnterCompleted;
     public event Action<ulong, ulong, MemberChange>? MemberChanged;
     public event Action<ulong>? LobbyUpdated;
+    public event Action<IReadOnlyList<ulong>>? LobbyListReceived;
 
     public bool IsLobbyId(ulong id) => (id >> 56) == 0x18;
-    public void CreateLobby(int maxMembers) => CreateRequests++;
+    public void CreateLobby(int maxMembers, LobbyVisibility visibility)
+    {
+        CreateRequests++;
+        LastCreate = (maxMembers, visibility);
+    }
+
+    public void SetVisibility(ulong lobbyId, LobbyVisibility visibility) => VisibilityChanges.Add((lobbyId, visibility));
+    public int MemberLimitOf(ulong lobbyId) => _limits.GetValueOrDefault(lobbyId);
+    public void RequestLobbyList(LobbyQuery query) => ListRequests.Add(query);
+    public void AnswerList(params ulong[] ids) => LobbyListReceived?.Invoke(ids);
+    public void SetLimit(ulong lobbyId, int limit) => _limits[lobbyId] = limit;
     public void JoinLobby(ulong lobbyId) => JoinRequests.Add(lobbyId);
 
     public void LeaveLobby(ulong lobbyId)
@@ -39,7 +58,11 @@ internal sealed class FakeLobbyPlatform : ILobbyPlatform
         _members.TryGetValue(lobbyId, out var list) ? list.ToArray() : [];
     public string? GetData(ulong lobbyId, string key) =>
         _data.TryGetValue(lobbyId, out var d) && d.TryGetValue(key, out var v) ? v : null;
-    public void SetData(ulong lobbyId, string key, string value) => Data(lobbyId)[key] = value;
+    public void SetData(ulong lobbyId, string key, string value)
+    {
+        Writes.Add((lobbyId, key, value));
+        Data(lobbyId)[key] = value;
+    }
     public string NameOf(ulong id) => "Player" + id;
 
     private Dictionary<string, string> Data(ulong lobbyId) =>
@@ -55,7 +78,12 @@ internal sealed class FakeLobbyPlatform : ILobbyPlatform
 
     public void AnswerCreate(LobbyCreateResult result, ulong lobbyId = LobbyA)
     {
-        if (result == LobbyCreateResult.Success) { _members[lobbyId] = [Local]; _owners[lobbyId] = Local; }
+        if (result == LobbyCreateResult.Success)
+        {
+            _members[lobbyId] = [Local];
+            _owners[lobbyId] = Local;
+            _limits[lobbyId] = LastCreate.Max;
+        }
         CreateCompleted?.Invoke(result, result == LobbyCreateResult.Success ? lobbyId : 0);
     }
 

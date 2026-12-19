@@ -62,6 +62,9 @@ public sealed class GameClient
     public WorldState World { get; } = new(new Random(0)) { IsMirror = true };
     public bool Welcomed { get; private set; }
 
+    /// <summary>The bank lane the host assigned in Welcome (0 to MaxPlayers - 1). Zero until welcomed.</summary>
+    public int Seat { get; private set; }
+
     /// <summary>The host's session id for this join, from Welcome. Zero until welcomed.</summary>
     public uint SessionId { get; private set; }
 
@@ -202,6 +205,7 @@ public sealed class GameClient
                 // Only the answer to the current attempt counts. The same session again is a repeat of a Welcome we have.
                 if (m.ClientNonce != _nonce || (Welcomed && m.SessionId == SessionId)) break;
                 SessionId = m.SessionId;
+                Seat = m.Seat;
                 Welcomed = true;
                 ResetCasts();
                 break;

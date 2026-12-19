@@ -13,7 +13,19 @@ public static class LobbyMetadata
     public const string Name = "fg_name";
     public const string Bans = "fg_bans";
     public const string Tags = "fg_tags";
+
+    /// <summary>The fish-data content hash as 16 hex digits.</summary>
     public const string ContentPacks = "fg_packs";
+
+    // Discovery listing. The owner writes these; LobbyListing reads them.
+    /// <summary>"public", "friends" or "private". Anything else reads as private.</summary>
+    public const string Visibility = "fg_vis";
+    public const string Region = "fg_region";
+    /// <summary>"current/max", for example "3/12". The owner keeps it up to date as members come and go.</summary>
+    public const string Occupancy = "fg_occ";
+    public const string Protocol = "fg_proto";
+    /// <summary>"1" when the host asked players not to share discoveries, otherwise "0".</summary>
+    public const string NoSpoilers = "fg_nospoil";
 
     /// <summary>Steam caps a lobby data value at 8 KB; 350 bans at up to 20 digits plus a comma is 7,350 bytes.</summary>
     public const int MaxBans = 350;

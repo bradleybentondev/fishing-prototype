@@ -12,7 +12,7 @@ public class LakeSessionTests
 
     public LakeSessionTests()
     {
-        host = new(hub.Connect(1), 1, Lobby.Roster, new Random(31));
+        host = new(hub.Connect(1), 1, Lobby.Roster, new Random(31), maxPlayers: 2);
         guest = new(hub.Connect(2), 1, Lobby.Roster, new Random(32));
     }
 
@@ -32,17 +32,20 @@ public class LakeSessionTests
         Tick(15);
         Assert.True(host.Client.Welcomed);
         Assert.False(guest.Client.Welcomed);
-        host.SetGuest(2);
+        host.AddMember(2);
         Tick(40);
         Assert.True(guest.Client.Welcomed);
         Assert.Single(host.Client.Others);
+        Assert.Equal(0, host.Seat);
+        Assert.Equal(1, guest.Seat);
+        Assert.Equal(LakeBank.StartX(1), guest.X);
         guest.Walk(-1, .1);
         Tick(10);
         Assert.Equal(guest.X, host.Client.Others[2].X);
         guest.Client.Cast(0, .5, "worm");
         Tick(2);
         Assert.Equal(FishingState.Casting, host.Client.Others[2].Line.State);
-        host.SetGuest(0);
+        host.RemoveMember(2);
         Tick(520);
         Assert.Empty(host.Client.Others);
         Assert.Equal("Host timed out", guest.Failure);
@@ -50,10 +53,31 @@ public class LakeSessionTests
     }
 
     [Fact]
+    public void A_third_player_in_a_two_seat_room_is_refused_and_a_freed_seat_is_reused()
+    {
+        host.AddMember(2);
+        Tick(40);
+        var third = new LakeSession(hub.Connect(3), 1, Lobby.Roster, new Random(33));
+        host.AddMember(3);
+        for (int i = 0; i < 40; i++) { hub.Advance(Step); third.Tick(Step); host.Tick(Step); guest.Tick(Step); }
+        Assert.Equal("Lake is full", third.Failure);
+        Assert.False(third.Client.Welcomed);
+        Assert.Single(host.Client.Others);
+
+        host.RemoveMember(2);
+        Tick(10);
+        var fourth = new LakeSession(hub.Connect(4), 1, Lobby.Roster, new Random(34));
+        host.AddMember(4);
+        for (int i = 0; i < 40; i++) { hub.Advance(Step); fourth.Tick(Step); host.Tick(Step); }
+        Assert.True(fourth.Client.Welcomed);
+        Assert.Equal(1, fourth.Seat);
+    }
+
+    [Fact]
     public void Wrong_content_gets_an_explicit_rejection()
     {
         var other = new LakeSession(hub.Connect(3), 1, Lobby.Roster.Skip(1).ToList(), new Random());
-        host.SetGuest(3);
+        host.AddMember(3);
         other.Tick(.1);
         host.Tick(.1);
         other.Tick(.1);
@@ -66,7 +90,7 @@ public class LakeSessionTests
     [InlineData(true)]
     public void Only_remote_seat_can_hook_one_second_after_bite(bool remote)
     {
-        host.SetGuest(2);
+        host.AddMember(2);
         Tick(5);
         var c = (remote ? guest : host).Client;
         c.Cast(0, .5, "worm");
@@ -84,7 +108,7 @@ public class LakeSessionTests
     public void Shared_chat_clues_and_five_matching_catches_per_seat(double delay)
     {
         hub.OneWayDelaySeconds = delay;
-        host.SetGuest(2);
+        host.AddMember(2);
         Tick(30);
         var clients = new[] { host.Client, guest.Client };
         var results = new[] { new List<(ulong, FishingEvent)>(), new List<(ulong, FishingEvent)>() };
