@@ -14,7 +14,7 @@ Copy this file to `docs/playtests/f1-YYYY-MM-DD.md`, fill it in during the run, 
 | `dotnet test fishing-game.sln` result | | |
 | Network (home wifi, wired, mobile hotspot…) | | |
 
-Both PCs must show the same revision. The lake lobby tag is `lake-2`; older builds cannot join.
+Both PCs must show the same revision. The lake lobby tag is `lake-3`; older builds cannot join.
 
 ## Run 1: PC A hosts
 
@@ -31,7 +31,7 @@ Start with **Host friends → Copy ID** on the host and **Join** on the guest. T
 | Guest hook timing and snaps feel the same as the host's | | |
 | Tug and wait clues: can you narrow the fish before it shows? | | |
 | Guest leaves and rejoins | | |
-| Host leaves: guest returns to the lobby buttons | | |
+| Host leaves mid-cast: the guest takes over the lake, its own cast is cancelled once, and its earlier catches stay | | |
 
 ## Run 2: PC B hosts
 
@@ -40,7 +40,25 @@ Start with **Host friends → Copy ID** on the host and **Join** on the guest. T
 | Guest joins on the first try | | |
 | Five catches each, matching on both PCs | | |
 | Ping shown in the status line | | ms, relay yes/no: |
-| Guest leaves and rejoins; host leaves | | |
+| Guest leaves and rejoins; host leaves mid-cast and the guest takes over | | |
+
+## Net and safety checks (#3, #4, #15, #16)
+
+Run these once, in either role. Each row names the issue it signs off; close that issue with this report linked once its rows pass.
+
+| Check | Issue | Pass / fail | Notes |
+|---|---|---|---|
+| Join with a mistyped ID: a readable "Lobby not found" or "Connection failed", then a correct Join works | #3 | | |
+| Join a friends-only lake from an account that isn't the host's friend: a readable refusal | #3 | | |
+| Guest quits the game outright (no Leave), restarts and rejoins: no stale rod or name left behind | #3 | | |
+| Guest rejoins mid-cast after a drop: the old cast never lands on the new line | #4 | | |
+| A catch made right before a leave counts once, on both PCs | #4 | | |
+| Host kicks the guest: the guest sees why and can rejoin | #15 | | |
+| Host bans the guest: the guest can't rejoin that lake (bans live on the lobby, so a new lake starts clean) | #15 | | |
+| Mute and block hide the other player's chat; Report opens their Steam profile | #15 | | |
+| Public is greyed out in the host options | #15 | | |
+| Vote kick (needs a third player; skip and say so if there isn't one) | #15 | | |
+| After a host handoff: the player list, names and any bans carry over, and the new host can keep fishing and press F3 | #16 | | |
 
 ## Species coverage
 

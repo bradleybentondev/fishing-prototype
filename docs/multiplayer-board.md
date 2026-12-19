@@ -51,7 +51,7 @@ Build with Godot 4.8 .NET, .NET 10 and the matching Steam native library from [t
 - [ ] Verify both names, A/D movement within each bank lane, chat both ways and no casting while typing.
 - [ ] Use 1/2 for bait. Hold Space to charge and release to cast. Tap Space at a tug, hold while resting and release during pulls. Esc cancels. Verify simultaneous casts and five catches each with matching species, sizes and counts.
 - [ ] Verify five distinct catchable species in a controlled roster test. Five catches each does not prove species coverage.
-- [ ] Leave as guest, rejoin, then leave as host. Current prototype should return the guest to lobby controls. Migration belongs to A3.
+- [ ] Leave as guest, rejoin, then leave as host mid-cast. The guest should take over the lake (A3 host handoff).
 - [ ] Repeat with roles reversed. Observe whether friends voluntarily continue for 30 minutes and compare clues without prompting.
 
 ## Merge gate
