@@ -39,8 +39,8 @@ public class FishingSessionTests
         var events = new List<FishingEvent>();
         s.Cast(0.5, Lake, events);
         Assert.NotNull(RunUntil(s, _ => false, 30, FishingEventKind.Bite));
-        s.PressHook(events);
-        Assert.Equal(FishingState.Reeling, s.State);
+        s.PressHook(events, fish.Profile.Hookset);
+        Assert.Contains(s.State, new[] { FishingState.Reeling, FishingState.AutoReeling });
         return s;
     }
 

@@ -10,9 +10,14 @@ public sealed class Lobby
     public const ulong HostId = 1;
     public const double Dt = 1.0 / 60;
 
+    /// <summary>
+    /// The shipped fish with every profile reset to the default timed hook and manual fight. These tests check
+    /// networking, identity and handoff mechanics; profiles through the host are covered by FishingProfileTests.
+    /// </summary>
     public static readonly IReadOnlyList<FishDefinition> Roster =
         Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "data", "fish"), "*.json")
             .Select(f => FishLoader.Load(File.ReadAllText(f), f).Fish!)
+            .Select(f => f with { Profile = new() })
             .ToList();
 
     /// <summary>Midsummer at noon UTC, so lake fish are in season.</summary>

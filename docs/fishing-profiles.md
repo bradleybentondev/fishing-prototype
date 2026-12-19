@@ -13,7 +13,23 @@ Every profile needs a hook during the bite window. For choice fish, press Space 
 
 An automatic reel takes 0.65 seconds. It ignores reel input, can be cancelled and awards one catch at completion. During a manual fight hold Space while the fish rests, release before it thrashes, and resume when it settles. Too much tension snaps the line and losing all progress lets the fish escape.
 
-An explicit tug overrides the size fallback. When bite clues are enabled it also selects the current overlapping delay range. Choice requires an explicit tug. The JSON spelling for the heaviest tug is `heavy`.
+An explicit tug overrides the size fallback. Choice requires an explicit tug. The JSON spelling for the heaviest tug is `heavy`.
+
+When bite clues are on (the Steam lake), the wait before a bite is also a clue. `waitSeconds` sets it, for example `{"tug":"strong","waitSeconds":{"min":4,"max":7.5}}`. Without it the wait comes from a band of the tuning window picked by the tug. An authored range must span at least 1 second and stay within 60, and it should overlap another fish with the same cue so the delay narrows the guess without naming the species. Solo fishing ignores it.
+
+## Shipped examples
+
+Five lake fish that all bite in spring carry authored profiles, one per combination (#5). The host can press F3 in the lake to switch to spring.
+
+| Fish | Profile | Tug | Wait (s) |
+| --- | --- | --- | ---: |
+| Yellow perch | Simple | light | 2.5–5.5 |
+| Walleye | Choice only (Gentle) | light | 4–8 |
+| Largemouth bass | Both (Firm) | strong | 2.5–6 |
+| Northern pike | Fight only | strong | 4–7.5 |
+| Lake trout | Fight only | strong | 5.5–9 |
+
+The bite cue shows the tug and whether a choice and a fight follow, so a true lookalike shares all three. Pike and lake trout do, with overlapping waits. Perch and walleye share a light tug and overlapping waits, but walleye's choice prompt sets it apart. More overlap needs more fish per combination.
 
 ## Adjusting bite windows
 
@@ -31,4 +47,4 @@ For example, changing only choiceSeconds to 1.8 gives the host 1.8 seconds and g
 
 - Dev B owns profile validation, FishingSession transitions, the response controls and fixtures in #19. Coordinate species data and timing with #5, hookset feedback with #24 and tension tuning with #25.
 - Dev A owns session identity and wire coordination in #4. Use the shared binary codecs. Protocol 3 preserves the session and cast IDs and appends one choice byte to HookSet (0 timed, 1 Gentle, 2 Firm) and one flags byte to BiteSignal (bit 0 choice required, bit 1 tension enabled). AutoReeling is appended to FishingState. The host verifies the choice against its pending fish. The accepted answer stays out of BiteSignal. Both PCs need matching builds and profiles.
-- Use `dotnet test tests/FishingGame.Core.Tests --filter FullyQualifiedName~FishingProfileTests` for the four in-memory fixtures. They do not change the live roster. For a manual trial, add one example profile to a test species on both PCs and restart the scene.
+- Use `dotnet test tests/FishingGame.Core.Tests --filter FullyQualifiedName~FishingProfileTests` for the four in-memory fixtures. They do not change the live roster. For a manual trial, use the shipped examples above in a spring lake.

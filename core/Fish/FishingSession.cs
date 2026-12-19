@@ -209,14 +209,8 @@ public sealed class FishingSession(IReadOnlyList<FishDefinition> roster, Fishing
         return 0.4 + 0.5 * species + 0.3 * individual;
     }
 
-    /// <summary>Keep the cue consistent with the hookset, then fall back to authored clues or size.</summary>
-    public static Tug TugOf(FishDefinition fish) => fish.Profile.Tug switch
-    {
-        TugClass.Light => Tug.Light,
-        TugClass.Strong => Tug.Strong,
-        TugClass.Heavy => Tug.Heavy,
-        _ => fish.Bite?.Tug ?? DefaultTug(fish)
-    };
+    /// <summary>The tug a bite shows: the profile's, or by maximum size when it names none.</summary>
+    public static TugClass TugOf(FishDefinition fish) => fish.Profile.Tug ?? DefaultTug(fish);
 
     /// <summary>The tug's wire name, as BiteSignal carries it.</summary>
     public static string TugFor(FishDefinition fish) => TugOf(fish).ToString();
@@ -227,15 +221,15 @@ public sealed class FishingSession(IReadOnlyList<FishDefinition> roster, Fishing
     /// </summary>
     public static WaitRange WaitRangeFor(FishDefinition fish, FishingTuning tuning)
     {
-        if (fish.Bite is { } bite) return bite.WaitSeconds;
+        if (fish.Profile.WaitSeconds is { } authored) return authored;
         double min = tuning.MinWaitSeconds, span = tuning.MaxWaitSeconds - min;
-        double offset = TugOf(fish) switch { Tug.Light => 0, Tug.Strong => .2, _ => .4 };
+        double offset = TugOf(fish) switch { TugClass.Light => 0, TugClass.Strong => .2, _ => .4 };
         return new(min + span * offset, min + span * (offset + .6));
     }
 
-    private static Tug DefaultTug(FishDefinition fish) => fish.SizeCm.Max switch
+    private static TugClass DefaultTug(FishDefinition fish) => fish.SizeCm.Max switch
     {
-        <= 40 => Tug.Light, <= 85 => Tug.Strong, _ => Tug.Heavy
+        <= 40 => TugClass.Light, <= 85 => TugClass.Strong, _ => TugClass.Heavy
     };
 
     private double WaitFor(FishDefinition fish)

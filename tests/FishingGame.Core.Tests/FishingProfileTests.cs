@@ -124,14 +124,14 @@ public class FishingProfileTests
     public void Invalid_profiles_are_rejected(string json) => Assert.False(Fixture(json).Ok);
 
     [Fact]
-    public void Hookset_cue_overrides_the_bite_tug_but_preserves_authored_waits()
+    public void Profile_tug_sets_the_cue_and_its_wait_band_unless_a_wait_is_authored()
     {
         var fish = Fixture("""{"tug":"strong","hookset":"firm"}""").Fish!;
         var tuning = new FishingTuning { BiteClues = true };
         var wait = new WaitRange(3, 6);
-        var both = fish with { Bite = new BiteProfile(Tug.Light, wait) };
-        Assert.Equal("Strong", FishingSession.TugFor(both));
-        Assert.Equal(wait, FishingSession.WaitRangeFor(both, tuning));
+        var authored = fish with { Profile = fish.Profile with { WaitSeconds = wait } };
+        Assert.Equal("Strong", FishingSession.TugFor(authored));
+        Assert.Equal(wait, FishingSession.WaitRangeFor(authored, tuning));
         Assert.Equal(tuning.MinWaitSeconds + .2 * (tuning.MaxWaitSeconds - tuning.MinWaitSeconds),
             FishingSession.WaitRangeFor(fish, tuning).Min, 6);
     }

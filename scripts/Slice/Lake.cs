@@ -405,6 +405,29 @@ public partial class Lake : Node3D
             Message(id, $"Fishing ended · {e.Kind}");
     }
 
+    // Steam's highest ping to the other PCs in the room, refreshed once a second, for the F1 report.
+    // Only host-guest sessions exist, so a guest sees its ping to the host and the host its worst guest.
+    private string PingText(GameClient c)
+    {
+        if (net == null || c.Others.Count == 0) return "";
+        if (clock >= nextPing)
+        {
+            nextPing = clock + 1;
+            int worst = -1;
+            bool relayed = false;
+            foreach (var id in c.Others.Keys)
+                if (net.Quality(id) is { } q)
+                {
+                    worst = Math.Max(worst, q.PingMs);
+                    relayed |= q.Relayed;
+                }
+            ping = worst < 0 ? " · ping …" : $" · ping {worst} ms{(relayed ? " (relay)" : "")}";
+        }
+        return ping;
+    }
+    private double nextPing;
+    private string ping = "";
+
     private void Message(ulong id, string text)
     {
         // Nothing from a blocked or muted player reaches the log, fishing news included.
@@ -477,7 +500,7 @@ public partial class Lake : Node3D
         status.Text = $"Seat {c.Seat + 1} · {c.Others.Count + 1}/{ProtocolLimits.MaxPlayers} anglers · " +
             $"{world.SeasonAt(now)}{(world.SeasonOverride is null ? "" : " (debug)")}   {WorldState.FormatTime(world.TimeOfDayHours)}   {world.Weather}   {world.MoonAt(now)}" +
             (lobby?.Note is { } note ? " · " + note : "") +
-            (c.Others.Count == 0 ? " · Waiting for friends" : "");
+            (c.Others.Count == 0 ? " · Waiting for friends" : "") + PingText(c);
         RefreshNames(delta);
         SyncPlayers(c);
         if (smokeGuest != null)

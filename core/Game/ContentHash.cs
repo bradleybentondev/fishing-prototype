@@ -15,7 +15,8 @@ public static class ContentHash
         var sb = new StringBuilder();
         foreach (var f in roster.OrderBy(f => f.Id, StringComparer.Ordinal))
         {
-            sb.Append(f.Profile.Tug).Append('|').Append(f.Profile.Hookset).Append('|').Append(f.Profile.Tension).Append('|');
+            sb.Append(f.Profile.Tug).Append('|').Append(f.Profile.Hookset).Append('|').Append(f.Profile.Tension).Append('|')
+              .Append(f.Profile.WaitSeconds is { } w ? $"{N(w.Min)}-{N(w.Max)}" : "-").Append('|');
             sb.Append(f.Id).Append('|').Append(f.Rarity).Append('|').Append(N(f.BaseWeight)).Append('|')
               .AppendJoin(',', f.Seasons).Append('|').AppendJoin(',', f.Waters).Append('|')
               .AppendJoin(',', f.TimeWindows.Select(w => $"{N(w.From)}-{N(w.To)}")).Append('|');
@@ -23,7 +24,7 @@ public static class ContentHash
             sb.Append('|');
             foreach (var m in f.MinorModifiers) sb.Append(m.Kind).Append('=').Append(m.Is).Append('x').Append(N(m.Multiplier)).Append(';');
             sb.Append('|').Append(N(f.SizeCm.Min)).Append('-').Append(N(f.SizeCm.Max)).Append('|').Append(f.SellValue).Append('|')
-              .Append(f.Bite is { } b ? $"{b.Tug}:{N(b.WaitSeconds.Min)}-{N(b.WaitSeconds.Max)}" : "-").Append('\n');
+              .Append('\n');
         }
         // FNV-1a, 64 bit: stable across runs and machines, unlike string.GetHashCode.
         ulong hash = 14695981039346656037;

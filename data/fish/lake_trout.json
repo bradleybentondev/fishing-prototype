@@ -32,7 +32,7 @@
     "min": 40,
     "max": 90
   },
-  "bite": {
+  "profile": {
     "tug": "strong",
     "waitSeconds": {
       "min": 5.5,

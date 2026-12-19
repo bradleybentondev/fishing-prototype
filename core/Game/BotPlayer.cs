@@ -1,5 +1,6 @@
 using FishingGame.Core.Fish;
 using FishingGame.Core.World;
+using FishingGame.Core.Net;
 
 namespace FishingGame.Core.Game;
 
@@ -63,7 +64,7 @@ public sealed class BotPlayer
                 }
                 break;
             case FishingState.Biting when _now >= _hookAt:
-                _client.Hook();
+                _client.Hook(ChoiceFor(_client.CurrentBite));
                 _hookAt = double.PositiveInfinity;
                 break;
             case FishingState.Reeling:
@@ -92,6 +93,13 @@ public sealed class BotPlayer
         _z += dz / distance * step;
         _client.Move(_x, 0, _z, MathF.Atan2(-dx, -dz));
     }
+
+    /// <summary>
+    /// The hookset a bot answers with, from the public rule: Light takes Gentle, Strong takes Firm.
+    /// Heavy hides its answer, so the bot guesses Gentle.
+    /// </summary>
+    public static HookChoice ChoiceFor(BiteSignal? bite) => bite is not { RequiresChoice: true } ? HookChoice.Timed
+        : bite.Tug == nameof(TugClass.Strong) ? HookChoice.Firm : HookChoice.Gentle;
 
     private void OnNews(FishingEvent e)
     {

@@ -89,15 +89,12 @@ public static partial class FishValidator
             Err("sizeCm needs 0 < min <= max");
         if (f.SellValue < 0) Err("sellValue is negative");
 
-        if (f.Bite is { } bite)
+        if (profile.WaitSeconds is { } wait)
         {
-            if (!Enum.IsDefined(bite.Tug)) Err("bite.tug must be light, strong or heavy");
-            var w = bite.WaitSeconds;
-            if (w is null) Err("bite.waitSeconds is missing");
-            else if (!(w.Min > 0) || !(w.Max >= w.Min) || w.Max > MaxWaitSeconds)
-                Err($"bite.waitSeconds needs 0 < min <= max <= {MaxWaitSeconds}");
-            else if (w.Max - w.Min < MinWaitSpreadSeconds)
-                Err($"bite.waitSeconds spans {w.Max - w.Min}s; make it at least {MinWaitSpreadSeconds}s so the wait stays a clue");
+            if (!(wait.Min > 0) || !(wait.Max >= wait.Min) || wait.Max > MaxWaitSeconds)
+                Err($"profile.waitSeconds needs 0 < min <= max <= {MaxWaitSeconds}");
+            else if (wait.Max - wait.Min < MinWaitSpreadSeconds)
+                Err($"profile.waitSeconds spans {wait.Max - wait.Min}s; make it at least {MinWaitSpreadSeconds}s so the wait stays a clue");
         }
 
         return errors;
