@@ -686,7 +686,7 @@ public sealed class SafetyTests : IDisposable
             for (int i = 0; i < steps; i++) { hub.Advance(.025); g.Tick(.025); host.Tick(.025); }
         }
 
-        host.SetGuest(2);
+        host.AddMember(2);
         Tick(guest, 60);
         Assert.True(guest.Client.Welcomed);
 
@@ -705,8 +705,8 @@ public sealed class SafetyTests : IDisposable
 
         // The guest restarts and the owner seats them again.
         var again = new LakeSession(hub.Connect(2), 1, Lobby.Roster, new Random(33));
-        host.SetGuest(0);
-        host.SetGuest(2);
+        host.RemoveMember(2);
+        host.AddMember(2);
         Tick(again, 60);
         Assert.True(again.Client.Welcomed);
         Assert.Null(again.Client.RemovedReason);
@@ -719,7 +719,7 @@ public sealed class SafetyTests : IDisposable
         var hub = new LoopbackHub();
         var host = new LakeSession(hub.Connect(1), 1, Lobby.Roster, new Random(31));
         var guest = new LakeSession(hub.Connect(2), 1, Lobby.Roster, new Random(32));
-        host.SetGuest(2);
+        host.AddMember(2);
         for (int i = 0; i < 60; i++) { hub.Advance(.025); guest.Tick(.025); host.Tick(.025); }
         Assert.True(guest.Client.Welcomed && host.Client.Welcomed);
 
