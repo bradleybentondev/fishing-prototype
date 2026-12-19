@@ -154,6 +154,21 @@ public partial class Lake : Node3D
             Message(seat, $"Fishing ended · {e.Kind}");
     }
 
+    // Steam's ping to the other PC, refreshed once a second, for the F1 report.
+    private string PingText()
+    {
+        if (net == null || session == null || session.Peer == 0) return "";
+        if (clock >= nextPing)
+        {
+            nextPing = clock + 1;
+            var q = net.Quality(session.Peer);
+            ping = q is { } v ? $" · ping {v.PingMs} ms{(v.Relayed ? " (relay)" : "")}" : " · ping …";
+        }
+        return ping;
+    }
+    private double nextPing;
+    private string ping = "";
+
     private ulong Other()
     {
         for (int i = 0; i < SteamMatchmaking.GetNumLobbyMembers(lobby); i++)
@@ -222,7 +237,7 @@ public partial class Lake : Node3D
         c.Others.TryGetValue(session.Peer, out var other);
         status.Text = (Seat == 0 ? "Host" : "Guest") +
             $" · {world.SeasonAt(now)}{(world.SeasonOverride is null ? "" : " (debug)")}   {WorldState.FormatTime(world.TimeOfDayHours)}   {world.Weather}   {world.MoonAt(now)}" +
-            (other == null ? " · Waiting for friend" : "");
+            (other == null ? " · Waiting for friend" : "") + PingText();
         DrawRod(Seat, session.X - LakeBank.Center, c.Line);
         DrawRod(1 - Seat, (other?.X ?? LakeBank.Center) - LakeBank.Center, other?.Line);
         if (smokeGuest != null)

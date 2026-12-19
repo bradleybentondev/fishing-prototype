@@ -67,6 +67,20 @@ public sealed class SteamTransport : ITransport, IDisposable
         return added;
     }
 
+    /// <summary>
+    /// Steam's own round-trip estimate to a peer, and whether traffic goes through Valve's relay.
+    /// Null until the session to that peer is connected.
+    /// </summary>
+    public (int PingMs, bool Relayed)? Quality(ulong peer)
+    {
+        var identity = new SteamNetworkingIdentity();
+        identity.SetSteamID(new CSteamID(peer));
+        var state = SteamNetworkingMessages.GetSessionConnectionInfo(ref identity, out var info, out var status);
+        if (state != ESteamNetworkingConnectionState.k_ESteamNetworkingConnectionState_Connected || status.m_nPing < 0)
+            return null;
+        return (status.m_nPing, (info.m_nFlags & Constants.k_nSteamNetworkConnectionInfoFlags_Relayed) != 0);
+    }
+
     private void OnSessionRequest(SteamNetworkingMessagesSessionRequest_t request)
     {
         var identity = request.m_identityRemote;
