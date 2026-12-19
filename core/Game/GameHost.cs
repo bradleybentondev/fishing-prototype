@@ -10,7 +10,7 @@ namespace FishingGame.Core.Game;
 /// (positions, lines, the map), runs every player's FishingSession, and sends the results to everyone.
 /// Progression is not here: saves are local, so each client records its own catches from the host's news.
 /// </summary>
-public sealed class GameHost
+public sealed partial class GameHost
 {
     private sealed class Player(ulong id, FishingSession session)
     {
@@ -114,6 +114,7 @@ public sealed class GameHost
     {
         _members.Remove(id);
         _gate.RemoveMember(id);
+        ForgetVotes(id);
         if (_players.Remove(id)) Broadcast(new PlayerLeft(id), Delivery.Reliable);
     }
 
@@ -167,6 +168,7 @@ public sealed class GameHost
             RemoveMember(packet.From);
             return;
         }
+        if (result.Reason == DropReason.Banned) { RefuseBanned(packet.From); return; }
         if (result.Verdict != GateVerdict.Accepted)
         {
             if (result.Reason == DropReason.StaleSession) Log?.Invoke($"{packet.From}: stale session, dropped {result.Detail}");
@@ -180,7 +182,8 @@ public sealed class GameHost
 
         switch (message)
         {
-            case ChatMessage m: Broadcast(new ChatLine(p.Id, m.Text), Delivery.Reliable); break;
+            case ChatMessage m: Broadcast(new ChatLine(p.Id, FilterChat(m.Text)), Delivery.Reliable); break;
+            case VoteKick m: Vote(p, m.Target); break;
             case MoveState m: Move(p, m); break;
             case CastRequest m: Cast(p, m); break;
             case HookSet m:

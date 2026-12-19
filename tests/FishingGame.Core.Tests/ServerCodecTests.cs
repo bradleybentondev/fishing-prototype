@@ -23,6 +23,8 @@ public class ServerCodecTests
         new ActionRejected(MessageType.HookSet, RejectCode.Stale),
         new ActionRejected(MessageType.CastRequest, RejectCode.LandsOnLand),
         new PlayerCorrection(1, 2, 3),
+        new Kicked("Removed by vote", false),
+        new Kicked("", true),
     };
 
     [Theory]

@@ -18,6 +18,7 @@ public enum MessageType : byte
     NotePlay = 13,
     PropInteract = 14,
     ChumThrow = 15,
+    VoteKick = 16,
 }
 
 /// <summary>A client intent. Clients ask; the host decides.</summary>
@@ -78,6 +79,13 @@ public sealed record NotePlay(byte InstrumentId, byte Note, byte Velocity) : ICl
 /// <summary>Throws chum where a half-power cast would land, facing Yaw. Tier is Common, Uncommon or Rare.</summary>
 public sealed record ChumThrow(float Yaw, FishingGame.Core.Fish.Rarity Tier) : IClientMessage
 { public MessageType Type => MessageType.ChumThrow; }
+
+/// <summary>
+/// A vote to remove another player. The host counts it only from a greeted player against another greeted player
+/// who is not the host's own seat; when more than half of the other players agree, it kicks (without a ban).
+/// </summary>
+public sealed record VoteKick(ulong Target) : IClientMessage
+{ public MessageType Type => MessageType.VoteKick; }
 
 /// <summary>Impulse magnitude is clamped to MaxPropImpulse on decode.</summary>
 public sealed record PropInteract(ushort PropId, float ImpulseX, float ImpulseY, float ImpulseZ) : IClientMessage

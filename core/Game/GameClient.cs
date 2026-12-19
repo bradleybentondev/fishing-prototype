@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using FishingGame.Core.Fish;
 using FishingGame.Core.Net;
+using FishingGame.Core.Social;
 using FishingGame.Core.World;
 
 namespace FishingGame.Core.Game;
@@ -42,6 +43,8 @@ public sealed class GameClient
     private double _nextReelSend;
     private double _lastMoveSend = double.NegativeInfinity;
     private (float X, float Y, float Z, float Yaw)? _pendingMove;
+    private ulong[]? _playerIds;
+    private bool _removed;
 
     public GameClient(ITransport net, ulong hostId, IReadOnlyList<FishDefinition> roster, string buildId = "dev")
     {
@@ -75,6 +78,33 @@ public sealed class GameClient
     /// </summary>
     public uint CastId => Line.State != FishingState.Idle && _hostCast != 0 ? _hostCast : _castCounter;
     public string? RejectedReason { get; private set; }
+
+    /// <summary>
+    /// Set when the host removed this player: "Removed by host: reason" or "Banned by host: reason". The client then
+    /// ignores the host and sends nothing, until NewJoin starts a fresh attempt.
+    /// </summary>
+    public string? RemovedReason { get; private set; }
+
+    /// <summary>The host removed this player. Show RemovedReason and leave the lobby.</summary>
+    public event Action<Kicked>? KickedReceived;
+
+    /// <summary>This player's own word filter for incoming chat. The host filters too; this one is the receiver's.</summary>
+    public ChatFilter? ChatFilter { get; set; }
+
+    /// <summary>This player's blocks and mutes. Chat from a hidden player never reaches ChatReceived.</summary>
+    public SocialFilter? Social { get; set; }
+
+    /// <summary>Whether this player has blocked or muted that one. Presentation can hide or grey them.</summary>
+    public bool IsHidden(ulong id) => Social?.IsHidden(id) ?? false;
+
+    /// <summary>
+    /// Everyone in the lobby that this client knows of, itself first (once welcomed), then the others in ID order.
+    /// Names are not on the wire: look them up in Steam by ID. Changes are announced by RosterChanged.
+    /// </summary>
+    public IReadOnlyCollection<ulong> PlayerIds => _playerIds ??= BuildPlayerIds();
+
+    /// <summary>The set of players changed: someone appeared or left, or this client was welcomed or removed.</summary>
+    public event Action? RosterChanged;
     public LineView Line { get; private set; } = LineView.Idle;
     public IReadOnlyDictionary<ulong, RemotePlayer> Others => _others;
 
@@ -83,6 +113,9 @@ public sealed class GameClient
     public event Action<BiteSignal>? BiteReceived;
     public double SilenceSeconds { get; private set; }
     public void Chat(string text) => Send(new ChatMessage(text), Delivery.Reliable);
+
+    /// <summary>Votes to remove another player. The host decides; nothing is shown unless it acts (PlayerLeft, or ActionRejected).</summary>
+    public void VoteKick(ulong target) { if (target != 0 && target != Id) Send(new VoteKick(target), Delivery.Reliable); }
     public event Action<FishingEvent>? OwnNews;
     /// <summary>Something happened on another player's line.</summary>
     public event Action<ulong, FishingEvent>? OtherNews;
@@ -112,7 +145,10 @@ public sealed class GameClient
         _nonce = NewNonce();
         Welcomed = false;
         SessionId = 0;
+        _removed = false;
+        RemovedReason = null;
         ResetCasts();
+        NotifyRoster();
     }
 
     private void ResetCasts()
@@ -166,7 +202,7 @@ public sealed class GameClient
         _inbox.Clear();
         while (_net.Receive(_inbox, 256) > 0)
         {
-            foreach (var p in _inbox) if (p.From == HostId) Handle(p.Data);
+            foreach (var p in _inbox) if (p.From == HostId && !_removed) Handle(p.Data);
             _inbox.Clear();
         }
         World.Tick(dt);
@@ -192,7 +228,21 @@ public sealed class GameClient
         SilenceSeconds = 0;
         switch (message)
         {
-            case ChatLine m: ChatReceived?.Invoke(m); break;
+            case ChatLine m:
+                if (IsHidden(m.PlayerId)) break;
+                var text = ChatFilter?.Apply(m.Text) ?? m.Text;
+                ChatReceived?.Invoke(text == m.Text ? m : m with { Text = text });
+                break;
+            case Kicked m:
+                _removed = true;
+                RemovedReason = m.Reason.Length > 0
+                    ? $"{(m.Banned ? "Banned" : "Removed")} by host: {m.Reason}"
+                    : $"{(m.Banned ? "Banned" : "Removed")} by host";
+                _others.Clear();
+                Line = LineView.Idle;
+                NotifyRoster();
+                KickedReceived?.Invoke(m);
+                break;
             case BiteSignal m:
                 // Own clue from a cast older than the current one is a late arrival: it must not show on this line.
                 if (m.PlayerId == Id && m.CastId < _hostCast) break;
@@ -204,6 +254,7 @@ public sealed class GameClient
                 SessionId = m.SessionId;
                 Welcomed = true;
                 ResetCasts();
+                NotifyRoster();
                 break;
             case Rejected m: RejectedReason = m.Reason; break;
             case WorldSync m:
@@ -219,7 +270,11 @@ public sealed class GameClient
                 other.X = m.X; other.Y = m.Y; other.Z = m.Z; other.Yaw = m.Yaw;
                 break;
             case Net.PlayerLeft m:
-                if (_others.Remove(m.PlayerId)) PlayerLeft?.Invoke(m.PlayerId);
+                if (_others.Remove(m.PlayerId))
+                {
+                    NotifyRoster();
+                    PlayerLeft?.Invoke(m.PlayerId);
+                }
                 break;
             case LineUpdate m:
                 // Reliable and unreliable updates can reorder: only a newer one than the last applied may change the line.
@@ -250,9 +305,31 @@ public sealed class GameClient
 
     private RemotePlayer Other(ulong id)
     {
-        if (!_others.TryGetValue(id, out var p)) _others[id] = p = new RemotePlayer(id);
+        if (!_others.TryGetValue(id, out var p))
+        {
+            _others[id] = p = new RemotePlayer(id);
+            NotifyRoster();
+        }
         return p;
     }
 
-    private void Send(IClientMessage m, Delivery d) => _net.Send(HostId, MessageCodec.Encode(m, SessionId), d);
+    private void NotifyRoster()
+    {
+        _playerIds = null;
+        RosterChanged?.Invoke();
+    }
+
+    private ulong[] BuildPlayerIds()
+    {
+        if (_removed) return [];
+        var ids = new List<ulong>(_others.Count + 1);
+        if (Welcomed) ids.Add(Id);
+        ids.AddRange(_others.Keys.Order());
+        return [.. ids];
+    }
+
+    private void Send(IClientMessage m, Delivery d)
+    {
+        if (!_removed) _net.Send(HostId, MessageCodec.Encode(m, SessionId), d);
+    }
 }

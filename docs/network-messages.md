@@ -35,7 +35,7 @@ is what proves a packet belongs to this join. `Hello` has no session field, beca
 | `Hello` | protocol version, game build, content-pack list hash, client nonce | 0.5/s, burst 3 (retries and rejoins are normal) | Version and build match; pack hash matches the lobby's; otherwise reply `Rejected` and remove. Nonce is non-zero. See "Joining and rejoining" |
 | `MoveState` | position, facing, animation id | 20/s | Distance since last state ≤ max speed × elapsed + slack; inside world bounds; known animation id. Otherwise snap the player back |
 | `Emote` | emote id | 2/s | Known emote id |
-| `ChatMessage` | text | 1/s, burst 5 | ≤ 200 chars, valid UTF-8, control chars stripped, host filter applied. Receivers apply their own blocks and filter |
+| `ChatMessage` | text | 1/s, burst 5 | ≤ 200 chars, valid UTF-8, control chars stripped, then the host's word filter masks blocked words (see "Chat filter") and the host broadcasts `ChatLine` to everyone. Receivers apply their own blocks, mutes and filter |
 | `CosmeticLoadout` | list of cosmetic ids | 1 per 2 s | Every id known; count ≤ slot count. Ownership can't be verified (saves are local), which is accepted: rewards are cosmetic only |
 | `CastRequest` | aim direction, power, bait id, cast id | 1/s | Cast id is above every cast id this player sent this session (else `Duplicate`); not already casting; power in 0–1; landing point is water within max range of the host's copy of the player position; bait id known. The host then rolls the catch with `FishOdds.Roll` |
 | `HookSet` | cast id | 4/s | Cast id is the player's current cast and its line is out (else `Stale`); a bite is active; arrival time inside the bite window plus latency slack (host clock) |
@@ -47,6 +47,7 @@ is what proves a packet belongs to this join. `Hello` has no session field, beca
 | `JournalShareChunk` | share id, chunk index, bytes | 20/s | Belongs to an accepted offer; total ≤ 64 KB; relayed only to that target. Receiver renders view-only and never merges it |
 | `NotePlay` | instrument id, note, velocity | 20/s | Player is holding that instrument; note and velocity in range |
 | `PropInteract` | prop id, impulse | 5/s | Prop exists; within reach; impulse clamped to max. Host simulates the result |
+| `VoteKick` | target Steam ID | 1 per 5 s, burst 2 | Voter and target are both greeted players; target is not the voter and not the host's own seat (else `ActionRejected(NotAllowed)`). See "Vote kick" |
 
 # Host → client messages
 
@@ -64,8 +65,27 @@ and decode them without ever throwing, so a modded host can't crash its players.
 | `LineUpdate` | player id, state, landing x/z, tension, progress, thrashing, winding up, cast id, seq | To everyone: at once when the line's state changes, otherwise 15/s while a line is out | Reliable on change, unreliable otherwise |
 | `FishingNews` | player id, event, fish id, size, cast id | To everyone, for each event on a line (cast, landed, bite, hooked, caught, snapped...) | Reliable |
 | `BiteSignal` | player id, tug, seconds waited, cast id | To everyone, when a bite clue is on | Reliable |
-| `ActionRejected` | message type, code (busy, unknown bait, lands on land, hello first, stale, duplicate) | To the sender of a refused intent | Reliable |
+| `ActionRejected` | message type, code (busy, unknown bait, lands on land, hello first, stale, duplicate, not allowed) | To the sender of a refused intent | Reliable |
 | `PlayerCorrection` | position | To a player whose move was refused; the client snaps back | Reliable |
+| `Kicked` | reason text (≤ 100 chars), banned flag | Only to the removed player, just before the host drops them (kick, vote, ban), and once to a banned Steam ID that says `Hello` again. The client sets `RemovedReason`, ignores the host from then on and sends nothing | Reliable |
+
+## Moderation
+
+- **Kick** (`GameHost.Kick(id, reason, ban)`): the host sends `Kicked` to that player, then removes them, which tells everyone else with `PlayerLeft`. The host cannot kick its own seat.
+- **Ban**: a kick that also adds the Steam ID to the host's ban list. `GameHost.BansChanged` fires with the whole list; the lobby owner writes it with `LobbyMetadata.EncodeBans` to the `fg_bans` key. On startup or after a handoff, `GameHost.LoadBans` restores it from `LobbyMetadata.DecodeBans` (a banned player who is in the lobby right now is kicked). `Unban` lifts one. Bans beyond `LobbyMetadata.MaxBans` (350) do not fit in the metadata value.
+- **A banned Steam ID that returns** (Steam lets it into the lobby; the host's ban list is the authority): the first packet it sends gets `Kicked(banned)` and the host removes it. After that its packets are dropped without an answer until Steam lists it as a member again. It never gets a `Welcome`.
+- **Vote kick**: any greeted player may send `VoteKick(target)`. A vote counts only against another greeted player who is not the host's own seat (the host can kick directly instead); anything else is `ActionRejected(NotAllowed)`. One vote per voter per target; votes expire after 120 s and are cleared when the voter or the target leaves. When more than half of the other greeted players (everyone but the target) have a live vote, the host kicks the target with reason "Removed by vote" and **no ban**, so they can rejoin. The host sends nothing per vote.
+- **Blocks and mutes are local.** `SocialFilter` keeps blocked Steam IDs in a versioned JSON file (temp file then replace; a corrupt file is copied to `.bak` and the list starts empty) and mutes in memory for the session. A client drops `ChatLine` from a blocked or muted sender before `ChatReceived`, and `GameClient.IsHidden(id)` lets the UI hide or grey the player. Nothing about blocks is ever sent to the host or other players.
+- **Player list.** `GameClient.PlayerIds` is self (once welcomed) plus every player the host has told it about, with `RosterChanged` when it changes. Names are not on the wire: the UI looks them up in Steam by ID. Reporting opens that player's Steam profile in the overlay; nothing goes to the host.
+
+## Chat filter
+
+`core/Net/ChatFilter.cs`, with its word list in `data/chat/blocked_words.txt` (one word per line; `#` comments; a leading `*` also matches inside longer words). The host masks every `ChatMessage` before broadcasting `ChatLine`, and each client masks incoming chat again with its own filter, so a modified host cannot push words past a receiver.
+
+- Blocked words are replaced by `*` of the same length, so chat layout and the 200-char cap are unchanged.
+- Matching ignores case, accents, leetspeak (0 o, 1 i or l, 3 e, 4 a, 5 s, 7 t, @ a, $ s, and ! between letters as i), letters repeated for emphasis ("fuuuck"), and punctuation inside a word ("f.u.c.k"). Spaces are not seen through.
+- Scunthorpe: a listed word matches only a whole word, or a whole word plus an ending (s, es, ed, er, ers, ing, in, y), so "class", "assassin" and "Scunthorpe" pass. Numbers alone ("455") are never leetspeak.
+- The shipped list is a placeholder; the team curates it. The game loads it the way `FishDatabase` loads fish: read `res://data/chat/blocked_words.txt` and call `ChatFilter.FromText`.
 
 ## Joining and rejoining
 
@@ -90,12 +110,12 @@ Rules the host keeps:
 - **Casts are measured from the host's copy of the player.** The client sends any queued position, reliably, just before a cast or chum throw.
 - **Progression stays on the client.** The host doesn't know coins, bait stock or the bucket. A client spends bait when the host says `Hooked`, records the catch on `Caught`, and spends chum when the host's `SpotEventStarted` names it as the thrower.
 
-Not wired yet: chat, emotes, cosmetics, scouting, journal sharing, instruments and props (their client messages are decoded and rate-limited, and the host ignores them); the Steam transport for the host's own player; host handoff.
+Not wired yet: emotes, cosmetics, scouting, journal sharing, instruments and props (their client messages are decoded and rate-limited, and the host ignores them); the Steam transport for the host's own player; host handoff.
 
 # Not client messages
 
-- **Kick and ban** are host-local actions against Steam IDs. The ban list is stored in lobby metadata so it survives a host handoff.
-- **Personal blocks** never leave the blocking player's machine.
+- **Kick and ban** are host-local actions against Steam IDs (`GameHost.Kick`); only the votes that lead to a kick are a client message. The ban list is stored in lobby metadata so it survives a host handoff.
+- **Personal blocks and mutes** never leave the blocking player's machine.
 - **Reports** open the player's Steam profile in the overlay; nothing goes to the host.
 - **Lobby settings and tags** are written only by the lobby owner through Steam lobby metadata.
 - **Catches, money and journal entries** come from the host's results and are saved by each client locally.
