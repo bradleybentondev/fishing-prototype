@@ -48,6 +48,13 @@ public sealed class WorldState(Random rng, double startHour = 8)
     public Tide? TideOverride { get; set; }
     public MoonPhase? MoonOverride { get; set; }
 
+    /// <summary>Debug: real calendar, then spring, summer, autumn, winter, then back to the real calendar.</summary>
+    public void CycleSeasonOverride() => SeasonOverride = SeasonOverride switch
+    {
+        null => Season.Spring, Season.Spring => Season.Summer, Season.Summer => Season.Autumn,
+        Season.Autumn => Season.Winter, _ => null,
+    };
+
     public event Action<Weather>? WeatherChanged;
     public event Action<SpotEvent>? SpotEventStarted;
 

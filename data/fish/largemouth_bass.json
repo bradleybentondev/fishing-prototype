@@ -33,5 +33,12 @@
     "min": 25,
     "max": 60
   },
+  "bite": {
+    "tug": "strong",
+    "waitSeconds": {
+      "min": 2.5,
+      "max": 6
+    }
+  },
   "sellValue": 12
 }

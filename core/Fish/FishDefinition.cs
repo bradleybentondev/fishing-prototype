@@ -42,6 +42,9 @@ public sealed record FishDefinition
 
     public required SizeRange SizeCm { get; init; }
 
+    /// <summary>Authored bite clues. Null uses the size-based default; see FishingSession.TugOf.</summary>
+    public BiteProfile? Bite { get; init; }
+
     /// <summary>Money paid when sold, spent on cosmetics and gear.</summary>
     public FishingProfile Profile { get; init; } = new();
     public required int SellValue { get; init; }
