@@ -31,5 +31,13 @@
     "min": 70,
     "max": 140
   },
+  "profile": {
+    "tug": "heavy",
+    "hookset": "firm",
+    "waitSeconds": {
+      "min": 5,
+      "max": 8.5
+    }
+  },
   "sellValue": 60
 }

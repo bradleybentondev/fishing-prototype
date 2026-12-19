@@ -397,6 +397,13 @@ public partial class FishingSlice : Node3D
     private void OnRefused(ActionRejected m)
     {
         if (m.For == MessageType.CastRequest) _castPending = false;
+        if (m.For == MessageType.HookSet)
+        {
+            // A stale hook repeats one the line already answered (wrong set, cancel, catch): keep that message up.
+            if (HookFeedback.Refused(m) is { } late) _hud.Say(late, 2.5);
+            if (_autoplay) GD.Print($"AUTOPLAY: host refused {m.For} ({m.Code})");
+            return;
+        }
         _hud.Say((m.For, m.Code) switch
         {
             (MessageType.ChumThrow, RejectCode.LandsOnLand) => "Face the water to throw chum.",
@@ -479,7 +486,7 @@ public partial class FishingSlice : Node3D
         {
             case FishingEventKind.Landed: _hud.Say($"Waiting for a bite in the {CastWaterName}...", 2.5); break;
             case FishingEventKind.Bite: _hud.Say(HookInput.Prompt(_client.CurrentBite), _tuning.Windows.Duration(_client.CurrentBite?.RequiresChoice == true, _rttMs > 0), new Color(1f, 0.85f, 0.2f)); break;
-            case FishingEventKind.TooEarly: _hud.Say("Too early. You spooked it.", 2); break;
+            case FishingEventKind.TooEarly: _hud.Say(HookFeedback.Ended(e.Kind, _client.CurrentBite)!, 2); break;
             case FishingEventKind.Hooked:
                 // The host doesn't track bait stock: we spend the bait this cast was made with.
                 string bait = _castBait;
@@ -494,11 +501,13 @@ public partial class FishingSlice : Node3D
                 }
                 SaveProfile();
                 break;
-            case FishingEventKind.Missed: _hud.Say("It let go. Check the timing and tug.", 2.5); break;
+            case FishingEventKind.Missed or FishingEventKind.WrongHookset:
+                _hud.Say(HookFeedback.Ended(e.Kind, _client.CurrentBite)!, 3.5);
+                break;
             case FishingEventKind.NothingBiting: _hud.Say("Nothing's biting here right now. Try another time, place or bait.", 3.5); break;
             case FishingEventKind.LineSnapped: _hud.Say("Snap! The line broke.", 2.5, new Color(1f, 0.4f, 0.35f)); break;
             case FishingEventKind.GotAway: _hud.Say("It swam off. Keep some tension on it.", 2.5); break;
-            case FishingEventKind.Cancelled: _hud.Say("Reeled in.", 1.2); break;
+            case FishingEventKind.Cancelled: _hud.Say(HookFeedback.Ended(e.Kind, _client.CurrentBite)!, 1.2); break;
             case FishingEventKind.Caught:
                 var fish = e.Fish!;
                 bool kept = _progress.RecordCatch(fish, e.SizeCm, DateTime.UtcNow);
@@ -932,7 +941,7 @@ public partial class FishingSlice : Node3D
             foreach (var f in _roster.Where(f => f.Waters.Contains(water)).OrderBy(f => f.Rarity).ThenBy(f => f.Name))
             {
                 if (profile.Journal.TryGetValue(f.Id, out var entry))
-                    text.Append($"  {f.Name} ({Lower(f.Rarity)}): caught {entry.Count}, biggest {entry.BiggestCm:0.0} cm\n      {Journal.Hint(f)}\n");
+                    text.Append($"  {f.Name} ({Lower(f.Rarity)}): caught {entry.Count}, biggest {entry.BiggestCm:0.0} cm\n      {Journal.Hint(f)}{(Journal.HooksetHint(f) is { } set ? " " + set : "")}\n");
                 else
                     text.Append($"  ??? ({Lower(f.Rarity)}): bites in {Journal.When(f)}\n");
             }

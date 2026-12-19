@@ -16,6 +16,14 @@ public static class Journal
     public static string Hint(FishDefinition f) =>
         "Bites best: " + string.Join(", ", f.MainFactors.Select(Describe)) + ".";
 
+    /// <summary>
+    /// "Ferocious tug: set the hook Firm." for a caught fish that needs a hookset choice, or null when it needs none.
+    /// Ferocious answers differ by species, so this is how players keep what they discovered.
+    /// </summary>
+    public static string? HooksetHint(FishDefinition f) => f.Profile.RequiresChoice
+        ? $"{FishingSession.DisplayName(FishingSession.TugOf(f))} tug: set the hook {f.Profile.Hookset}."
+        : null;
+
     public static string Describe(Factor factor)
     {
         var values = FactorValues.Alternatives(factor.Is).Select(v => v.Replace('_', ' ')).ToList();

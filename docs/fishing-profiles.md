@@ -11,6 +11,26 @@ Species may add a top-level `profile` object in their JSON definition. All exist
 
 Every profile needs a hook during the bite window. For choice fish, press Space for Gentle or hold Shift when pressing Space for Firm. Light accepts Gentle, Strong accepts Firm, and Heavy can be authored with either answer. The cue shows the tug and controls without revealing the answer. A wrong choice or expired bite ends the attempt. Timed hooks ignore the Shift modifier in the UI.
 
+## Hookset clues (#24)
+
+Light and Strong are the introductory clues: their answer is a public rule, and a wrong set says so ("Light tugs want a Gentle set"). The heaviest tug is shown to players as **Ferocious**. The wire value and the JSON spelling stay `Heavy`/`heavy`, so older data and the BiteSignal decoder are unchanged. Each ferocious species keeps its own answer, and players discover it by catching one: the journal then shows "Ferocious tug: set the hook Firm." under that fish. A wrong set on a ferocious fish points at the journal and never names the answer.
+
+| Outcome | Host | What the player reads |
+| --- | --- | --- |
+| Correct set | `Hooked`, then a fight or the automatic reel | "Hooked!..." |
+| Wrong set | `WrongHookset` news, no fish id | "Wrong hookset..." plus the Light/Strong rule or the journal hint |
+| Bite expired | `Missed` news, no fish id | "Too slow. It let go before you set the hook." |
+| Hook arrives after the bite expired | `ActionRejected(HookSet, TooLate)` once | "Too late. The bite was over before your hook reached the host." |
+| Repeat hook after the line ended | `ActionRejected(HookSet, Stale)` | Nothing, so the first message stays up |
+| Repeat hook while hooked | Ignored | Nothing |
+| Cancel | `Cancelled` | "Reeled in." |
+
+No news names the species before `Caught` in the Steam lake, and an expired bite, wrong set or spooked wait never names it in any mode. Ferocious fish with opposite answers send byte-identical bite clues.
+
+Shipped ferocious examples: muskellunge (autumn lake, Firm, fight, waits 5–8.5 s) and lake sturgeon (spring river, Gentle, fight, waits 5.5–9 s). Both share the same cue flags, so only the species decides the answer.
+
+`dotnet test tests/FishingGame.Core.Tests --filter FullyQualifiedName~HooksetTests` runs every profile combination for the host's seat and a guest at 0 and 200 ms RTT, with duplicate hook and cancel input.
+
 An automatic reel takes 0.65 seconds. It ignores reel input, can be cancelled and awards one catch at completion. During a manual fight hold Space while the fish rests, release before it thrashes, and resume when it settles. Too much tension snaps the line and losing all progress lets the fish escape.
 
 An explicit tug overrides the size fallback. Choice requires an explicit tug. The JSON spelling for the heaviest tug is `heavy`.
@@ -46,7 +66,7 @@ For example, changing only choiceSeconds to 1.8 gives the host 1.8 seconds and g
 ## Integration and ownership
 
 - Dev B owns profile validation, FishingSession transitions, the response controls and fixtures in #19. Coordinate species data and timing with #5, hookset feedback with #24 and tension tuning with #25.
-- Dev A owns session identity and wire coordination in #4. Use the shared binary codecs. Protocol 3 preserves the session and cast IDs and appends one choice byte to HookSet (0 timed, 1 Gentle, 2 Firm) and one flags byte to BiteSignal (bit 0 choice required, bit 1 tension enabled). AutoReeling is appended to FishingState. The host verifies the choice against its pending fish. The accepted answer stays out of BiteSignal. Both PCs need matching builds and profiles.
+- Dev A owns session identity and wire coordination in #4. Use the shared binary codecs. Protocol 3 preserves the session and cast IDs and appends one choice byte to HookSet (0 timed, 1 Gentle, 2 Firm) and one flags byte to BiteSignal (bit 0 choice required, bit 1 tension enabled). AutoReeling is appended to FishingState. Protocol 4 (#24) appends `WrongHookset` (11) to FishingEventKind and `TooLate` (8) to RejectCode; no payloads change. The host verifies the choice against its pending fish. The accepted answer stays out of BiteSignal. Both PCs need matching builds and profiles.
 - Use `dotnet test tests/FishingGame.Core.Tests --filter FullyQualifiedName~FishingProfileTests` for the four in-memory fixtures. They do not change the live roster. For a manual trial, use the shipped examples above in a spring lake.
 
 ## Local catch rolls (#26)

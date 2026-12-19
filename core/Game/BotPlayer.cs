@@ -96,7 +96,7 @@ public sealed class BotPlayer
 
     /// <summary>
     /// The hookset a bot answers with, from the public rule: Light takes Gentle, Strong takes Firm.
-    /// Heavy hides its answer, so the bot guesses Gentle.
+    /// Heavy (shown as Ferocious) hides its answer, so the bot guesses Gentle.
     /// </summary>
     public static HookChoice ChoiceFor(BiteSignal? bite) => bite is not { RequiresChoice: true } ? HookChoice.Timed
         : bite.Tug == nameof(TugClass.Strong) ? HookChoice.Firm : HookChoice.Gentle;
@@ -109,7 +109,7 @@ public sealed class BotPlayer
             case FishingEventKind.Caught: Caught++; _idleSince = _now; break;
             case FishingEventKind.LineSnapped: Snapped++; _idleSince = _now; break;
             case FishingEventKind.GotAway: Escaped++; _idleSince = _now; break;
-            case FishingEventKind.Missed: Missed++; _idleSince = _now; break;
+            case FishingEventKind.Missed or FishingEventKind.WrongHookset: Missed++; _idleSince = _now; break;
             case FishingEventKind.NothingBiting or FishingEventKind.Cancelled: _idleSince = _now; break;
         }
     }

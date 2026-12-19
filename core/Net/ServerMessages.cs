@@ -35,6 +35,8 @@ public enum RejectCode : byte
     Duplicate = 6,
     /// <summary>The intent is valid on the wire but not permitted: a vote against yourself, the host, or someone not in the lobby.</summary>
     NotAllowed = 7,
+    /// <summary>A HookSet for the current cast that arrived after its bite expired.</summary>
+    TooLate = 8,
 }
 
 /// <summary>A host result or broadcast. The host decides; clients show it.</summary>
