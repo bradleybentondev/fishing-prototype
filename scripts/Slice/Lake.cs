@@ -7,16 +7,14 @@ using FishingGame.Core.Net;
 using FishingGame.Data;
 using FishingGame.Net;
 using Godot;
-using Steamworks;
 
 namespace FishingGame.Slice;
 
 public partial class Lake : Node3D
 {
     private SteamTransport? net;
-    private CallResult<LobbyCreated_t>? created;
-    private CallResult<LobbyEnter_t>? joined;
-    private CSteamID lobby, owner;
+    private SteamLobbyPlatform? platform;
+    private LobbyLifecycle? lobby;
     private LakeSession? session, smokeGuest;
     private readonly BiteSignal?[] signals = new BiteSignal?[2];
     private readonly int[] catches = new int[2];
@@ -49,7 +47,7 @@ public partial class Lake : Node3D
         code.CustomMinimumSize = new Vector2(205, 0);
         var copy = new Button { Text = "Copy ID" };
         bar.AddChild(copy);
-        copy.Pressed += () => { if (lobby.IsValid()) DisplayServer.ClipboardSet(lobby.m_SteamID.ToString()); };
+        copy.Pressed += () => { if (lobby?.InLobby == true) DisplayServer.ClipboardSet(lobby.LobbyId.ToString()); };
         var leave = new Button { Text = "Leave" };
         bar.AddChild(leave);
         leave.Pressed += () => Leave("Left lake");
@@ -76,42 +74,31 @@ public partial class Lake : Node3D
             return;
         }
         if (!SteamBootstrap.Start(out var error)) { status.Text = error; return; }
-        net = new SteamTransport(id => lobby.IsValid() && id == Other());
-        created = CallResult<LobbyCreated_t>.Create((result, failed) =>
+        var steam = new SteamLobbyPlatform();
+        var room = new LobbyLifecycle(steam, LakeSession.Build);
+        var transport = new SteamTransport(id => room.IsMember(id) && id != steam.LocalId);
+        platform = steam;
+        lobby = room;
+        net = transport;
+        room.StateChanged += state => Busy(state is LobbyState.Creating or LobbyState.Joining);
+        room.Failed += reason => { if (session != null) Leave(reason); else status.Text = reason; };
+        room.HostLeft += Leave;
+        room.Entered += (id, hosting) =>
         {
-            Busy(false);
-            if (failed || result.m_eResult != EResult.k_EResultOK) { status.Text = "Could not host"; return; }
-            lobby = new(result.m_ulSteamIDLobby);
-            owner = SteamUser.GetSteamID();
-            SteamMatchmaking.SetLobbyData(lobby, LobbyMetadata.GameKey, LakeSession.Build);
-            players[0] = SteamFriends.GetPersonaName();
-            StartSession(net, net.LocalId);
-        });
-        joined = CallResult<LobbyEnter_t>.Create((result, failed) =>
-        {
-            Busy(false);
-            if (failed || result.m_EChatRoomEnterResponse != 1) { status.Text = "Could not join. Check friendship and ID."; return; }
-            lobby = new(result.m_ulSteamIDLobby);
-            owner = SteamMatchmaking.GetLobbyOwner(lobby);
-            if (owner == SteamUser.GetSteamID() || SteamMatchmaking.GetLobbyData(lobby, LobbyMetadata.GameKey) != LakeSession.Build)
-            { Leave("Wrong lobby or version"); return; }
-            players[0] = SteamFriends.GetFriendPersonaName(owner);
-            players[1] = SteamFriends.GetPersonaName();
-            status.Text = "Waiting for host…";
-            StartSession(net, owner.m_SteamID);
-        });
-        create.Pressed += () =>
-        {
-            if (lobby.IsValid()) return;
-            Busy(true);
-            created.Set(SteamMatchmaking.CreateLobby(ELobbyType.k_ELobbyTypeFriendsOnly, 2));
+            var local = steam.LocalId;
+            players[0] = steam.NameOf(hosting ? local : room.OwnerId);
+            if (!hosting)
+            {
+                players[1] = steam.NameOf(local);
+                status.Text = "Waiting for host…";
+            }
+            StartSession(transport, hosting ? local : room.OwnerId);
         };
+        create.Pressed += () => room.Create(2);
         join.Pressed += () =>
         {
-            if (lobby.IsValid() || !ulong.TryParse(code.Text.Trim(), out var id) || !new CSteamID(id).IsLobby()) return;
             code.ReleaseFocus();
-            Busy(true);
-            joined.Set(SteamMatchmaking.JoinLobby(new CSteamID(id)));
+            room.Join(code.Text);
         };
         status.Text = "Steam ready · Host or paste a friend's lobby ID";
         GD.Print("Lake Steam ready");
@@ -127,7 +114,7 @@ public partial class Lake : Node3D
     {
         var fish = FishDatabase.LoadAll();
         if (fish.Count == 0) { Leave("Missing fish data"); return; }
-        if (net != null) net.Channel = (int)(lobby.m_SteamID & 0x7fffffff);
+        if (net != null) net.Channel = (int)(lobby!.LobbyId & 0x7fffffff);
         session = new LakeSession(transport, ownerId, fish, offline ? new Random(31) : new Random());
         var client = session.Client;
         int Index(ulong id) => id == ownerId ? 0 : 1;
@@ -154,13 +141,11 @@ public partial class Lake : Node3D
             Message(seat, $"Fishing ended · {e.Kind}");
     }
 
+    // The lake seats one friend; the lifecycle itself tracks any number of members.
     private ulong Other()
     {
-        for (int i = 0; i < SteamMatchmaking.GetNumLobbyMembers(lobby); i++)
-        {
-            var id = SteamMatchmaking.GetLobbyMemberByIndex(lobby, i).m_SteamID;
-            if (id != net!.LocalId) return id;
-        }
+        if (lobby == null || platform == null) return 0;
+        foreach (var id in lobby.Members) if (id != platform.LocalId) return id;
         return 0;
     }
 
@@ -173,8 +158,12 @@ public partial class Lake : Node3D
 
     private void Leave(string reason)
     {
-        if (lobby.IsValid()) SteamMatchmaking.LeaveLobby(lobby);
-        lobby = CSteamID.Nil;
+        if (net != null)
+        {
+            if (session is { Peer: not 0 }) net.ClosePeer(session.Peer);
+            if (lobby is { Hosting: false, OwnerId: not 0 }) net.ClosePeer(lobby.OwnerId);
+        }
+        lobby?.Leave(reason);
         session = null;
         Array.Clear(signals);
         Array.Clear(catches);
@@ -189,9 +178,8 @@ public partial class Lake : Node3D
 
     public override void _ExitTree()
     {
-        if (lobby.IsValid()) SteamMatchmaking.LeaveLobby(lobby);
-        created?.Dispose();
-        joined?.Dispose();
+        lobby?.Dispose();
+        platform?.Dispose();
         net?.Dispose();
         if (!offline) SteamBootstrap.Stop();
     }
@@ -199,18 +187,18 @@ public partial class Lake : Node3D
     public override void _Process(double delta)
     {
         clock += delta;
-        if (!offline) SteamBootstrap.Tick();
-        if (session == null) return;
         if (!offline)
         {
-            if (SteamMatchmaking.GetLobbyOwner(lobby) != owner) { Leave("Host left"); return; }
-            if (session.Hosting)
-            {
-                var id = Other();
-                if (session.Peer != id && id != 0)
-                    players[1] = SteamFriends.GetFriendPersonaName(new CSteamID(id));
-                session.SetGuest(id);
-            }
+            SteamBootstrap.Tick();
+            lobby?.Tick(delta);
+        }
+        if (session == null) return;
+        if (!offline && session.Hosting)
+        {
+            var id = Other();
+            if (session.Peer != id && id != 0) players[1] = platform!.NameOf(id);
+            if (session.Peer != 0 && id != session.Peer) net?.ClosePeer(session.Peer);
+            session.SetGuest(id);
         }
         smokeGuest?.Tick(delta);
         session.Tick(Math.Min(.1, delta));
